@@ -2,8 +2,6 @@
 
 A centralized, full-stack urban sustainability dashboard aligned with **UN Sustainable Development Goal 11 (Sustainable Cities and Communities)**. Built with Next.js 16, TypeScript, Tailwind CSS, and Recharts, it unifies live air quality, ambient acoustic noise, national power grid demand, solar irradiance, and simulated solid waste telemetry into a single decision-support interface.
 
-- **Live Deployment:** https://vercel.app
-- **Source Repository:** https://github.com
 
 ---
 
