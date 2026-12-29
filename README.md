@@ -1,73 +1,49 @@
 # Smart Environmental Monitoring Observatory
 
-A centralized, full-stack urban sustainability dashboard aligned with **UN Sustainable Development Goal 11 (Sustainable Cities and Communities)**. Built with Next.js 16, TypeScript, Tailwind CSS, and Recharts, it unifies live air quality, ambient acoustic noise, national power grid demand, solar irradiance, and simulated solid waste telemetry into a single decision-support interface.
+BCSP508 Review 2 · BMSIT&M CSE
 
+Guided by Prof. Vishakha Yadav
 
----
+Ananya Priyadarshini, Kaniska Raj, Shashikala T and Sinchana S R
 
-## Problem Statement
-Integrate air quality, noise, energy, and waste data into a centralized dashboard and generate sustainability indicators for decision-making.
+Compare four environmental pillars for central Berlin and Bengaluru’s BTM Layout. Inspect source periods and geographic coverage, replay the review windows, test policy levers, and export the selected scenario and elapsed replay frames as CSV.
 
----
+## Run locally
 
-## Key Features
-- **Real-Time Observations:** Displays a numeric **Composite Sustainability Index (0–100)** with a 3-zone visual threshold bar, automated municipal **Decision-Support Alerts**, four illustrated pillar cards with live data-provenance badges, multi-metric trend charts with interactive zoom brushes, and a geospatial scatter plot of active acoustic stations.
-- **What-If Policy Simulator:** Interactive sliders for **Low-Emission Traffic Calming**, **Community Solar Microgrid Boost**, and **Extra EV Waste Collection Sweeps** that model before-and-after index scores alongside a comparative 4-axis **Radar Chart**.
-- **15-Min Log Table & Audit Export:** Presents the transparent **SDG 11 Indicator Weighting Matrix** (`30% / 25% / 25% / 20%`), timestamped multi-sensor readings, and **1-click CSV session log download**.
-- **Fault-Tolerant Serverless Pipeline:** Concurrent `Promise.allSettled()` data ingestion with 60-second auto-refresh across **12H, 24H, and 48H** time horizons and automatic fallback continuity.
+Use Node.js 22 or newer and npm.
 
----
-
-## Data Sources & Provenance
-To ensure unauthenticated, sub-hourly telemetry without proprietary API key restrictions, environmental feeds are anchored to **Central Berlin (`52.52°N, 13.405°E`)** and **Germany's national grid**, paired with an internal waste-fill model:
-
-| Pillar | Parameters | Upstream Source | Data Nature & Resolution | UI Badge |
-| :--- | :--- | :--- | :--- | :--- |
-| **Air Quality** | PM2.5, PM10, NO2 (μg/m³) | Open-Meteo Air Quality API (Berlin) | Modelled, hourly | `MODELLED` |
-| **Solar & Weather** | Solar Irradiance (W/m²), Temperature (°C) | Open-Meteo Weather API (Berlin) | Modelled, 15-minute | `MODELLED` |
-| **Grid Energy** | Realized Electricity Load (MW) | SMARD Bundesnetzagentur (Filter `410`, all Germany) | Delayed, 15-minute | `DELAYED` |
-| **Ambient Noise** | LAeq, Lmax (dB(A)), Lat/Lon | Sensor.Community (within 25 km of central Berlin) | Current reading measured (`20–130 dB`); history estimated | `MEASURED` |
-| **Solid Waste** | District Container Fill (%) | Internal deterministic formula (`/api/dashboard`) | Simulated, 15-minute | `SIMULATED` |
-
-*(If any external feed experiences latency or downtime, a deterministic fallback formula populates continuity data and sets that metric's badge to `SIMULATED`.)*
-
----
-
-## Sustainability Scoring Model (0–100 Scale)
-All four pillars are normalized onto a unified `0–100` scale (higher = better):
-
-- **Air Score:** `100 - 20 × (worst pollutant ratio to WHO 24-hour guideline)`
-- **Noise Score:** `100 - 2 × (dB - 40)`
-- **Energy Score:** `100 - 60 × ((MW - 36,000) / 32,000) + up to 15 pts for solar irradiance`
-- **Waste Score:** `100 - Bin Fill %`
-- **Composite Sustainability Index:** `(0.30 × Air) + (0.25 × Noise) + (0.25 × Energy) + (0.20 × Waste)`
-
-**Threshold Zones:** `75–100` Optimal Sustainability · `50–74` Moderate, keep watch · `< 50` Intervention Required.
-
----
-
-## Tech Stack
-- **Framework:** Next.js 16 (App Router), React, TypeScript
-- **Styling:** Tailwind CSS (Civic Editorial palette with Times New Roman typography)
-- **Visualizations & Icons:** Recharts, Lucide React
-- **Deployment:** Vercel
-
----
-
-## Running Locally
-
-```bash
-git clone https://github.com
-cd smart-env-dashboard
-npm install
+```sh
+npm ci
 npm run dev
 ```
 
-Open `http://localhost:3000` in your browser. No `.env` API keys are required.
+Open [localhost:3000](http://localhost:3000). Use `npm run lint` and `npm run build` to check the source, or `npm start` after a production build. The project uses standard Next.js Node runtime on Vercel. The Bengaluru archive is included in the API route’s deployment trace.
 
----
+## Dashboard and data
 
-## Methodological Limitations
-- Solid waste container fill percentages are simulated via a calibrated accumulation formula because municipal ultrasonic bin sensors are proprietary city infrastructure.
-- SMARD grid load reflects nationwide German electricity demand rather than local neighborhood-level distribution feeders.
-- What-If Policy Simulator adjustments use assumed linear responsiveness coefficients, and the `30 / 25 / 25 / 20` index weights represent custom project design choices rather than an official statutory standard.
+- **Snapshot** shows current Berlin inputs and the Bengaluru review archive through 29 December 2026 at 06:30 IST. Berlin fetches are cached server-side for up to five minutes, with a one-minute TTL for noise. The browser refreshes the snapshot once a minute.
+- **Replay** aligns both cities on the same UTC timeline with per-city local time labels. Berlin replay uses deterministic fixtures. Bengaluru replay uses archive intervals and explicit gaps. Select **24 Dec grid gap**, then open the energy chart or audit table to inspect the missing Karnataka workbook day.
+- **Berlin sources** include [Open-Meteo air](https://open-meteo.com/en/docs/air-quality-api), [Open-Meteo weather](https://open-meteo.com/en/docs), [SMARD](https://www.smard.de/en/energy-data-compact/electricity), and [Sensor.Community](https://sensor.community/). Bin fill and reconstructed noise history are simulated. The SMARD fallback profile is in `data/berlin/smard_fallback.json`.
+- **Bengaluru sources** include the supplied `data/bengaluru/Bengaluru-Data.zip`. A same-named ZIP at the project root or matching CSVs extracted anywhere under `data/bengaluru/` can override files by case-insensitive basename. CPCB residential noise limits are 55 dB(A) day and 45 dB(A) night. October BTM Layout reports 65.7 day and 61.0 night. BBMP’s reported 5,500 t/day is an annual reference for FY 2023–24. The Bengaluru bin-fill time series is a separate simulation.
+- **Optional configuration**. Set `SMARD_ENDPOINT` to a server-side URL returning `{"series":[[1767000000000,48000]],"unit":"MW"}`. Timestamps are epoch milliseconds and values are MW unless `unit` is `MWh` for quarter-hour totals. Set `OPENAQ_API_KEY` to include nearby station PM2.5 as an independently sourced record in the provenance drawer. Both integrations work with the default configuration when these variables are absent.
+
+## API
+
+`GET /api/dashboard?city=compare&window=24h&mode=snapshot`
+
+| Parameter | Values |
+| --- | --- |
+| `city` | `berlin`, `bengaluru`, `compare` |
+| `window` | `12h`, `24h`, `48h` |
+| `mode` | `snapshot`, `replay` |
+| `period` | `review`, or `grid-gap` in replay |
+
+The response contains a dataset per city with ISO timestamps, nullable inputs, source metadata, gap reasons, baseline scores and baseline alerts. CSV uses the exact column order specified in the brief. Missing inputs and undefined indices are empty fields. Berlin exports modelled US AQI when the upstream value is available. The Bengaluru archive and PM2.5 scenarios leave AQI blank.
+
+## Method
+
+The CSI is an illustrative project index using 30% air, 25% noise, 25% energy and 20% waste. The sensitivity option applies weights of 30%, 20%, 25% and 25%, then blends 70% of that result with 30% of the weakest pillar. Where evidence for a pillar is missing, the composite is blank. The Karnataka energy normalizer uses a 9,500 MW base and a 9,500 MW span to reflect the scale of the state grid. Berlin retains the prototype’s 36,000 MW base and 32,000 MW span.
+
+The air alert uses complete 24-hour averages. The air score can use hourly samples when a complete average is unavailable. Air averages that contain fallback hours carry simulated provenance. Snapshot and replay clocks are documented in the interface, and individual source timestamps remain visible in the audit and provenance drawer. City indices combine neighbourhood, model-grid, state or national and municipal data with different observation periods. Interpret them as scenario aids within each city.
+
+Policy adjustments are clamped to their documented bounds and preserve gaps. The same evaluation computes scenario scores, thresholds, alert text and CSV counts. Annual values remain historical anchors. The KSPCB monthly noise readings appear as reference levels and in their own monthly chart.

@@ -1,0 +1,449 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  Activity, ArrowDownToLine, ArrowRight, ChevronDown, CircleHelp, Clock3, Database, Globe2,
+  MapPin, Pause, Play, RotateCcw, SkipForward, SlidersHorizontal, Trash2, Volume2, Wind, Zap,
+} from "lucide-react";
+import {
+  CartesianGrid, Legend, Line, LineChart, PolarAngleAxis, PolarGrid, PolarRadiusAxis,
+  Radar, RadarChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
+} from "recharts";
+import {
+  BASELINE, CITIES, csvRow, evaluate, formatCsv, HOUR, isStale, LEVER_LIMITS, LIMITS, PILLARS,
+  PRECEDENCE, simulate, SENSITIVITY, WEIGHTS, WHO, zone,
+} from "@/lib/scoring";
+import type {
+  Badge, City, CitySelection, ComparisonDataset, DashboardPayload, DashboardRow, Evaluation,
+  Levers, Metric, Mode, Pillar, Reading, ReplayPeriod, Window,
+} from "@/types/observatory";
+
+const definitions = {
+  air: { name: "Air quality", icon: Wind, key: "pm25", unit: "µg/m³", color: "#287e72", image: "/air.jpg" },
+  noise: { name: "Ambient noise", icon: Volume2, key: "noiseDay", unit: "dB(A)", color: "#8661ae", image: "/noise.jpg" },
+  energy: { name: "Grid energy", icon: Zap, key: "grid", unit: "MW", color: "#ad6d25", image: "/energy.jpg" },
+  waste: { name: "Solid waste", icon: Trash2, key: "waste", unit: "%", color: "#527f4d", image: "/waste.jpg" },
+} as const;
+const readingName: Record<Metric, string> = {
+  pm25: "PM2.5 (µg/m³)", pm10: "PM10 (µg/m³)", no2: "NO₂ (µg/m³)", aqi: "US AQI",
+  noiseDay: "Ambient / day Leq (dB(A))", noiseNight: "Night Leq (dB(A))", grid: "Grid demand (MW)",
+  sun: "Irradiance (W/m²)", temperature: "Temperature (°C)", waste: "Simulated bin fill (%)",
+  annualWaste: "Annual waste estimate (t/day)",
+};
+
+const numeral = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 });
+const value = (n: number | null | undefined) => n == null ? "—" : numeral.format(n);
+function localTime(iso: string, city: City, date = true) {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: CITIES[city].tz, hourCycle: "h23", hour: "2-digit", minute: "2-digit",
+    ...(date ? { day: "numeric", month: "short" } : {}),
+  }).format(new Date(iso));
+}
+
+function BadgeLabel({ badge }: { badge: Badge }) {
+  return <span className={"badge badge-" + badge.toLowerCase()}>{badge}</span>;
+}
+
+function QualityBadges({ primary, badges }: { primary: Badge; badges: Badge[] }) {
+  return <span className="badge-group">
+    <BadgeLabel badge={primary} />
+    {badges.filter((badge) => badge !== primary && badge !== "OK").map((badge) => <BadgeLabel key={badge} badge={badge} />)}
+  </span>;
+}
+
+function ScorePair({ pillar, baseline, scenario }: { pillar: Pillar; baseline: Evaluation; scenario: Evaluation }) {
+  return <><dt>{definitions[pillar].name}</dt>
+    <dd>{value(baseline.pillars[pillar].score)} → {value(scenario.pillars[pillar].score)}</dd></>;
+}
+
+function SourceRecord({ reading, city, asOf }: { reading: Reading; city: City; asOf: string }) {
+  const at = reading.cadence === "annual" || reading.cadence === "monthly"
+    ? new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: CITIES[city].tz })
+      .format(new Date(Date.parse(reading.at) - 1))
+    : localTime(reading.at, city);
+  const verifiedLink = reading.url && /^https?:\/\//i.test(reading.url);
+  return <span className="source-record">
+    {verifiedLink ? <a href={reading.url} target="_blank" rel="noreferrer">{reading.source}</a> : reading.source}
+    <span>{reading.geography} · {reading.cadence} · {at}{isStale(reading, Date.parse(asOf)) ? " · stale" : ""}</span>
+  </span>;
+}
+
+function CityScore({ row, evaluation }: { row: DashboardRow; evaluation: Evaluation }) {
+  const city = CITIES[row.city];
+  const result = evaluation.composite;
+  return <article className="city-score">
+    <div className="city-score-top">
+      <div><h2>{city.name}</h2><span>{city.area}</span></div>
+      <span className="time-label"><Clock3 size={13} /> {localTime(row.timestamp, row.city)}</span>
+    </div>
+    <div className="index-line"><strong>{value(result)}</strong><span>/ 100</span><b className={"zone zone-" + (result === null ? "gap" : result >= 75 ? "optimal" : result >= 50 ? "moderate" : "intervention")}>{zone(result)}</b></div>
+    <div className="index-scale" aria-label="CSI scale with thresholds at 50 and 75">
+      {result !== null && <span style={{ left: result + "%" }} />}
+    </div>
+    <div className="scale-axis"><span>0</span><span>50</span><span>75</span><span>100</span></div>
+    <div className="sdg-strip">
+      {([11, 12, 13] as const).map((id) =>
+        <div key={id}><span>SDG {id}</span><strong>{value(evaluation.sdg[id])}</strong></div>,
+      )}
+    </div>
+  </article>;
+}
+
+function PillarCard({ pillar, rows, evaluations, asOf }: {
+  pillar: Pillar; rows: DashboardRow[]; evaluations: Evaluation[]; asOf: string;
+}) {
+  const { name, icon: Icon, key, unit, image } = definitions[pillar];
+  return <article className="panel pillar">
+    <div className="pillar-image" style={{ backgroundImage: "linear-gradient(0deg,#102d28c7,#152c2e26), url(" + image + ")" }}>
+      <h3><Icon size={18} /> {name}</h3>
+    </div>
+    {rows.map((row, index) => {
+      const sample = row.readings[key];
+      const status = evaluations[index].pillars[pillar];
+      const night = row.readings.noiseNight;
+      const annual = row.readings.annualWaste;
+      return <div className="pillar-row" key={row.city}>
+        <div className="pillar-row-name"><strong>{CITIES[row.city].name}</strong><QualityBadges primary={status.badge} badges={status.badges} /></div>
+        <div className="metric"><strong>{value(sample?.value)}</strong>{sample && <span>{unit}</span>}</div>
+        {pillar === "air" && row.air24.pm25 && <small>PM2.5 · 24-hour mean {value(row.air24.pm25.value)} µg/m³</small>}
+        {pillar === "noise" && night && <small>{night.value.toFixed(1)} dB(A) night · limits {LIMITS.day} day / {LIMITS.night} night</small>}
+        {pillar === "energy" && row.readings.sun && <small>Irradiance {value(row.readings.sun.value)} W/m²</small>}
+        {pillar === "waste" && annual && <small>FY 2023–24 reference · {value(annual.value)} t/day generated</small>}
+        {sample ? <SourceRecord reading={sample} asOf={asOf} city={row.city} /> : <small>{row.gaps[pillar] ?? "Source interval unavailable"}</small>}
+      </div>;
+    })}
+  </article>;
+}
+
+function Trend({ dataset, rows, pillar, asOf }: {
+  dataset: ComparisonDataset; rows: DashboardRow[]; pillar: Pillar; asOf: string;
+}) {
+  const { name, key, unit, color } = definitions[pillar];
+  const city = dataset.city;
+  const data = rows.map((row) => {
+    const sample = pillar === "air" ? row.air24.pm25 : row.readings[key];
+    const native = sample && sample.cadence !== "monthly"
+      && (pillar !== "energy" || Date.parse(row.timestamp) - Date.parse(sample.at) < HOUR);
+    return { time: row.timestamp, value: row.gaps[pillar] || !native ? null : sample.value };
+  });
+  const threshold = pillar === "air" ? WHO.pm25 : pillar === "noise" ? LIMITS.berlinNoise : pillar === "energy" ? LIMITS.grid : LIMITS.waste;
+  const last = rows.at(-1);
+  const monthly = pillar === "noise" && city === "bengaluru";
+  const benchmarks = monthly ? [{ key: "Day", reading: last?.readings.noiseDay, limit: LIMITS.day },
+    { key: "Night", reading: last?.readings.noiseNight, limit: LIMITS.night }] : [];
+  return <article className="panel trend">
+    <div className="trend-title"><h3>{CITIES[city].name}</h3><span>{monthly ? "Monthly Leq · October 2026" : pillar === "air" ? "24-hour PM2.5 · " + unit : name + " · " + unit}</span></div>
+    {monthly ? <div className="monthly-chart" aria-label="Monthly day and night noise compared with their limits">
+      {benchmarks.map(({ key, reading, limit }) => <div key={key}>
+        <div className="benchmark-label"><strong>{key}</strong><span>{reading?.value.toFixed(1) ?? "—"} dB(A) · limit {limit}</span></div>
+        <div className="benchmark-track">
+          {reading && <span className="benchmark-fill" style={{ width: Math.min(100, reading.value / 90 * 100) + "%" }} />}
+          <span className="benchmark-limit" style={{ left: limit / 90 * 100 + "%" }} />
+        </div>
+        {reading && <SourceRecord city={city} reading={reading} asOf={asOf} />}
+      </div>)}
+    </div> : <div className="chart-box">
+      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={220}>
+        <LineChart data={data} margin={{ top: 12, right: 16, bottom: 4, left: 1 }}>
+          <CartesianGrid stroke="#e1e8e0" strokeDasharray="3 4" vertical={false} />
+          <XAxis dataKey="time" minTickGap={44} tickFormatter={(t: string) => localTime(t, city)} tick={{ fontSize: 11 }} />
+          <YAxis width={55} allowDecimals={false} domain={[0, "auto"]} tick={{ fontSize: 11 }} />
+          <Tooltip labelFormatter={(t) => localTime(String(t), city)} formatter={(n) => [value(Number(n)) + " " + unit, name]} />
+          <ReferenceLine y={threshold} stroke="#a66732" strokeDasharray="5 5" ifOverflow={city === "bengaluru" && pillar === "energy" ? "discard" : "extendDomain"} />
+          <Line type={pillar === "air" ? "stepAfter" : "linear"} dataKey="value" stroke={color} strokeWidth={2.3}
+            dot={city === "bengaluru" && pillar === "energy" ? { r: 2, strokeWidth: 0 } : false}
+            activeDot={{ r: 4 }} connectNulls={false} isAnimationActive={false} />
+        </LineChart>
+      </ResponsiveContainer>
+      {data.every((point) => point.value === null) && <div className="chart-empty">No observations in this interval</div>}
+    </div>}
+    {!monthly && <p className="chart-note">{pillar === "energy"
+      ? "Grid watch rule · >52,000 MW with irradiance <100 W/m² · missing intervals remain blank"
+      : "Reference threshold · " + threshold + " " + unit}</p>}
+  </article>;
+}
+
+function Audit({ rows, dataset, asOf, sensitive, levers }: {
+  rows: DashboardRow[]; dataset: ComparisonDataset; asOf: string; sensitive: boolean; levers: Levers;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return <details className="panel audit" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+    <summary><Database size={17} /> {CITIES[dataset.city].name} 15-minute audit <span>{rows.length} slots <ChevronDown size={15} /></span></summary>
+    {expanded && <div className="table-scroll"><table>
+      <thead><tr>{["Local slot", "PM2.5", "US AQI", "Noise day", "Noise night", "Grid MW", "Bin fill", "CSI", "Alerts"].map((title) => <th key={title} scope="col">{title}</th>)}</tr></thead>
+      <tbody>{rows.slice().reverse().map((row) => {
+        const item = simulate(row, levers).readings;
+        const result = evaluate(row, asOf, sensitive, levers);
+        const entries = [item.pm25, item.aqi, item.noiseDay, item.noiseNight, item.grid, item.waste];
+        return <tr key={row.timestamp}>
+          <th scope="row">{localTime(row.timestamp, row.city)}</th>
+          {entries.map((reading, index) => <td key={index} title={reading ? reading.source + " · " + reading.at + " · " + reading.provenance : undefined}>
+            {value(reading?.value)}{index === 4 && row.gaps.energy && <BadgeLabel badge="GAP" />}
+          </td>)}
+          <td>{value(result.composite)}</td><td title={result.alerts.map((alert) => alert.title).join(" · ")}>{result.alerts.length}</td>
+        </tr>;
+      })}</tbody>
+    </table></div>}
+  </details>;
+}
+
+const leverInfo = [
+  { key: "traffic", title: "Traffic calming", unit: "%", detail: "Each 10% lowers PM2.5 by 6% and noise by 1.2 dB." },
+  { key: "solar", title: "Solar boost", unit: "%", detail: "Each 10% adds 4 energy score points when irradiance is above zero." },
+  { key: "sweeps", title: "Extra waste sweeps", unit: "", detail: "Each sweep reduces simulated bin fill by 8 points." },
+] as const;
+
+export default function ObservatoryDashboard() {
+  const [city, setCity] = useState<CitySelection>("compare");
+  const [window, setWindow] = useState<Window>("24h");
+  const [mode, setMode] = useState<Mode>("snapshot");
+  const [period, setPeriod] = useState<ReplayPeriod>("review");
+  const [tickIdx, setTickIdx] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [metric, setMetric] = useState<Pillar>("air");
+  const [sensitive, setSensitive] = useState(false);
+  const [levers, setLevers] = useState<Levers>(BASELINE);
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState<{ query: string; payload: DashboardPayload }>();
+  const [failed, setFailed] = useState<{ query: string; message: string }>();
+  const methodRef = useRef<HTMLDetailsElement>(null);
+
+  const query = new URLSearchParams({ city, window, mode, period: mode === "replay" ? period : "review" }).toString();
+  const data = loaded?.query === query ? loaded.payload : undefined;
+  const error = failed?.query === query ? failed.message : undefined;
+  const lastIndex = data ? Math.min(...data.datasets.map((dataset) => dataset.rows.length)) - 1 : 0;
+  const active = mode === "snapshot" ? lastIndex : Math.min(tickIdx, lastIndex);
+  const selectedRows = data?.datasets.flatMap((dataset) => dataset.rows[active] ? [dataset.rows[active]] : []) ?? [];
+  const baseline = data ? selectedRows.map((row) => sensitive ? evaluate(row, data.asOf, true) : row.baseline) : [];
+  const scenarios = data ? selectedRows.map((row) => evaluate(row, data.asOf, sensitive, levers)) : [];
+  const alerts = scenarios.flatMap(({ alerts }, index) => alerts.map((alert) => ({ ...alert, city: selectedRows[index].city })));
+  const hasScenario = Object.values(levers).some(Boolean);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let running = false;
+    const load = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const response = await fetch("/api/dashboard?" + query, { signal: controller.signal });
+        if (!response.ok) throw new Error("Dashboard service returned " + response.status + ".");
+        const payload = await response.json() as DashboardPayload;
+        if (!controller.signal.aborted) {
+          setLoaded({ query, payload });
+          setFailed(undefined);
+        }
+      } catch (cause) {
+        if (!controller.signal.aborted) setFailed({ query, message: cause instanceof Error ? cause.message : "Could not load the dashboard." });
+      } finally {
+        running = false;
+      }
+    };
+    void load();
+    const interval = mode === "snapshot" ? globalThis.setInterval(load, 60_000) : undefined;
+    return () => {
+      controller.abort();
+      if (interval !== undefined) globalThis.clearInterval(interval);
+    };
+  }, [query, mode, attempt]);
+
+  useEffect(() => {
+    if (mode !== "replay" || !isPlaying || !data || active >= lastIndex) return;
+    const timer = globalThis.setTimeout(() => {
+      const next = Math.min(active + 1, lastIndex);
+      setTickIdx(next);
+      if (next === lastIndex) setIsPlaying(false);
+    }, 460);
+    return () => globalThis.clearTimeout(timer);
+  }, [active, lastIndex, isPlaying, mode, data]);
+
+  function resetReplay() {
+    setIsPlaying(false);
+    setTickIdx(0);
+  }
+
+  function download() {
+    if (!data) return;
+    const exported = data.datasets.flatMap((dataset) => dataset.rows.slice(0, active + 1)
+      .map((row) => csvRow(row, mode, data.asOf, levers, sensitive)));
+    const url = URL.createObjectURL(new Blob([formatCsv(exported)], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "observatory-" + city + "-" + mode + ".csv";
+    link.click();
+    globalThis.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  return <main>
+    <header className="topbar"><div className="page-width topbar-inner">
+      <a href="#" className="brand"><span className="brand-icon"><Activity size={20} /></span> Environmental Observatory</a>
+      <nav aria-label="Sections"><a href="#trends">Trends</a><a href="#simulator">Simulator</a><a href="#audit">Audit</a></nav>
+      <div className="header-alerts" aria-live="polite"><span />{!data ? "Alerts pending" : alerts.length + (alerts.length === 1 ? " alert" : " alerts")}</div>
+    </div></header>
+
+    <section className="hero">
+      <div className="page-width hero-inner">
+        <p className="hero-context"><Globe2 size={15} /> BMSIT&amp;M · BCSP508 Review 2</p>
+        <h1>Smart Environmental<br />Monitoring Observatory</h1>
+        <p>Explore air, noise, energy and waste in Berlin and Bengaluru, and test how policy changes could affect each city’s sustainability indicators.</p>
+        <div className="hero-locations">{(Object.keys(CITIES) as City[]).map((id) =>
+          <span key={id}><MapPin size={13} /> {CITIES[id].area} <span className="coordinates">{CITIES[id].point}</span></span>,
+        )}</div>
+      </div>
+    </section>
+
+    <div className="page-width body-content">
+      <section className="panel controls" aria-label="Dashboard controls">
+        <label>View<select value={city} onChange={(event) => { resetReplay(); setCity(event.target.value as CitySelection); }}>
+          <option value="compare">Compare both cities</option><option value="berlin">Berlin</option><option value="bengaluru">Bengaluru · BTM Layout</option>
+        </select></label>
+        <label>Window<select value={window} onChange={(event) => { resetReplay(); setWindow(event.target.value as Window); }}>
+          <option value="12h">12 hours</option><option value="24h">24 hours</option><option value="48h">48 hours</option>
+        </select></label>
+        <label>Mode<select value={mode} onChange={(event) => { resetReplay(); setMode(event.target.value as Mode); }}>
+          <option value="snapshot">Snapshot</option><option value="replay">Replay</option>
+        </select></label>
+        {mode === "replay" && <label>Replay period<select value={period} onChange={(event) => { resetReplay(); setPeriod(event.target.value as ReplayPeriod); }}>
+          <option value="review">29 Dec review</option><option value="grid-gap">24 Dec grid gap</option>
+        </select></label>}
+        <button type="button" className="action fill" onClick={download} disabled={!data}><ArrowDownToLine size={16} /> Export CSV</button>
+        {mode === "replay" && <div className="replay-controls">
+          <button type="button" className="action" disabled={!data || active >= lastIndex} onClick={() => setIsPlaying((p) => !p)}>
+            {isPlaying ? <Pause size={15} /> : <Play size={15} />}{isPlaying ? "Pause" : "Play"}
+          </button>
+          <button type="button" className="action" disabled={!data || active >= lastIndex} onClick={() => { setIsPlaying(false); setTickIdx(Math.min(active + 1, lastIndex)); }}>
+            <SkipForward size={15} /> Step
+          </button>
+          <button type="button" className="action" disabled={!data} onClick={resetReplay}><RotateCcw size={15} /> Reset</button>
+          <label className="scrubber">Frame <input type="range" min={0} max={lastIndex} value={active} disabled={!data}
+            onChange={(event) => { setIsPlaying(false); setTickIdx(Number(event.target.value)); }} /></label>
+          <span className="frame-count">{data ? active + 1 + " / " + (lastIndex + 1) : "—"}</span>
+        </div>}
+      </section>
+
+      {error && <div className="panel message" role="alert">{error} <button type="button" className="action" onClick={() => setAttempt((n) => n + 1)}>Retry</button></div>}
+      {!data && !error && <div className="panel message" role="status">Loading observations…</div>}
+
+      {data && <>
+        <section className="section-block" aria-labelledby="csi-title">
+          <div className="section-heading"><div><h2 id="csi-title">Composite Sustainability Index</h2>
+            <p>Illustrative scores use inputs from different periods and geographic areas. Use the source details when interpreting each city.</p></div>
+            <a className="text-link" href="#method" onClick={() => {
+              if (methodRef.current) methodRef.current.open = true;
+            }}><CircleHelp size={16} /> Method &amp; provenance</a></div>
+          <div className="csi-grid">{selectedRows.map((row, i) => <CityScore key={row.city} row={row} evaluation={scenarios[i]} />)}</div>
+        </section>
+
+        <details className="panel alert-panel" open={alerts.length > 0}>
+          <summary><Activity size={18} /><strong>{alerts.length ? alerts.length + " active " + (alerts.length === 1 ? "alert" : "alerts") : "No active alerts"}</strong>
+            <span>{hasScenario ? "Policy scenario" : "Selected observations"} <ChevronDown size={15} /></span></summary>
+          {alerts.length > 0 && <ul>{alerts.map((alert) => <li key={alert.city + alert.id}>
+            <BadgeLabel badge={alert.severity} />
+            <div><strong>{CITIES[alert.city].name} · {alert.title}</strong><p>{alert.recommendation}</p></div>
+          </li>)}</ul>}
+        </details>
+
+        <section className="section-block" aria-labelledby="pillars-title">
+          <div className="section-heading"><div><h2 id="pillars-title">Environmental pillars</h2>
+            <p>{hasScenario ? "Scenario readings and their underlying sources." : "Baseline readings, source cadence and status."}</p></div></div>
+          <div className="pillar-grid">{PILLARS.map((pillar) =>
+            <PillarCard key={pillar} pillar={pillar} rows={hasScenario ? selectedRows.map((row) => ({
+              ...row, ...simulate(row, levers),
+            })) : selectedRows} evaluations={scenarios} asOf={data.asOf} />,
+          )}</div>
+        </section>
+
+        <section className="section-block" id="trends">
+          <div className="section-heading"><div><h2>Observation trends</h2><p>Observed and modelled baselines through the selected frame. Times are local to each city.</p></div></div>
+          <div className="segmented" aria-label="Trend metric">{PILLARS.map((pillar) =>
+            <button type="button" key={pillar} aria-pressed={metric === pillar} onClick={() => setMetric(pillar)}>{definitions[pillar].name}</button>,
+          )}</div>
+          <div className="trend-grid">{data.datasets.map((dataset) => <Trend key={dataset.city} dataset={dataset}
+            rows={dataset.rows.slice(0, active + 1)} pillar={metric} asOf={data.asOf} />)}</div>
+        </section>
+
+        <section className="section-block" id="simulator">
+          <div className="section-heading"><div><h2>What-if policy simulator</h2><p>Explore assumed responses for the selected frame.</p></div></div>
+          <div className="sim-grid">
+            <div className="panel levers">
+              <div className="panel-title"><h3><SlidersHorizontal size={17} /> Policy levers</h3>
+                <button type="button" className="action" disabled={!hasScenario} onClick={() => setLevers(BASELINE)}>Reset levers</button></div>
+              {leverInfo.map(({ key, title, unit, detail }) => <div className="lever" key={key}>
+                <span><label htmlFor={"lever-" + key}><strong>{title}</strong></label><output htmlFor={"lever-" + key}>{levers[key]}{unit}</output></span>
+                <input type="range" id={"lever-" + key} aria-describedby={"lever-detail-" + key} min={0} max={LEVER_LIMITS[key]} value={levers[key]}
+                  onChange={(event) => setLevers((current) => ({ ...current, [key]: Number(event.target.value) }))} />
+                <small id={"lever-detail-" + key}>{detail}</small>
+              </div>)}
+            </div>
+            {selectedRows.map((row, index) => <article className="panel radar-panel" key={row.city}>
+              <h3>{CITIES[row.city].name}</h3>
+              <p>Baseline {value(baseline[index].composite)} <ArrowRight size={14} /> Scenario {value(scenarios[index].composite)}</p>
+              {PILLARS.every((pillar) => scenarios[index].pillars[pillar].score !== null) ? <div className="radar-box">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={210}>
+                  <RadarChart data={PILLARS.map((pillar) => ({
+                    pillar: { air: "Air", noise: "Noise", energy: "Energy", waste: "Waste" }[pillar],
+                    baseline: baseline[index].pillars[pillar].score,
+                    scenario: scenarios[index].pillars[pillar].score,
+                  }))} outerRadius="68%">
+                    <PolarGrid stroke="#d8e4db" />
+                    <PolarAngleAxis dataKey="pillar" tick={{ fontSize: 12, fill: "#3d5850" }} />
+                    <PolarRadiusAxis domain={[0, 100]} tick={false} axisLine={false} />
+                    <Radar name="Baseline" dataKey="baseline" stroke="#526b95" fill="#526b95" fillOpacity={0.16} isAnimationActive={false} />
+                    <Radar name="Scenario" dataKey="scenario" stroke="#1c8067" fill="#1c8067" fillOpacity={0.22} isAnimationActive={false} />
+                    <Tooltip /><Legend />
+                  </RadarChart>
+                </ResponsiveContainer>
+              </div> : <dl aria-label="Pillar scores with incomplete coverage">
+                {PILLARS.map((pillar) => <ScorePair key={pillar} pillar={pillar} baseline={baseline[index]} scenario={scenarios[index]} />)}
+              </dl>}
+            </article>)}
+          </div>
+        </section>
+
+        <section className="section-block" id="audit">
+          <div className="section-heading"><div><h2>Audit &amp; export</h2><p>Each 15-minute slot shows the available source values. Hover over a reading to see its observation timestamp.</p></div>
+            <button type="button" className="action" onClick={download}><ArrowDownToLine size={16} /> Export CSV</button></div>
+          <div className="audit-stack">{data.datasets.map((dataset) => <Audit key={dataset.city} dataset={dataset}
+            rows={dataset.rows.slice(0, active + 1)} asOf={data.asOf} levers={levers} sensitive={sensitive} />)}</div>
+        </section>
+
+        <details id="method" ref={methodRef} className="panel method">
+          <summary><CircleHelp size={18} /> Formula &amp; source provenance <span><ChevronDown size={16} /></span></summary>
+          <div className="method-body">
+            <label className="toggle"><input type="checkbox" checked={sensitive} onChange={(event) => setSensitive(event.target.checked)} />
+              Use alternate weights and 30% weakest-pillar sensitivity</label>
+            <div className="formula-grid">{PILLARS.map((pillar) => <div key={pillar}>
+              <strong>{definitions[pillar].name}</strong><span>{(sensitive ? SENSITIVITY[pillar] : WEIGHTS[pillar]) * 100}%</span>
+            </div>)}</div>
+            <p>CSI is the weighted mean of the four normalized scores. Sensitivity mode blends 70% of the alternate weighted mean with 30% of the lowest pillar score. An incomplete pillar leaves CSI blank.</p>
+            <ul>
+              <li>Air = 100 − 20 × worst ratio to the WHO 24-hour guideline. The score can use an hourly value when a complete mean is unavailable. Air alerts require a complete 24-hour mean.</li>
+              <li>Noise = 100 − 2 × max(0, loudest available Leq − 40).</li>
+              <li>Energy = 100 − 60 × (MW − reference load) ÷ reference span + up to 15 points for irradiance. Berlin uses 36,000 and 32,000 MW. Karnataka uses 9,500 and 9,500 MW.</li>
+              <li>Waste = 100 − simulated bin fill percent. BBMP’s annual waste estimate provides historical context.</li>
+              <li>SDG 11 = 55% air and 45% noise. SDG 12 = waste. SDG 13 = 75% energy and 25% air. Each is a project indicator on a 0–100 scale.</li>
+            </ul>
+            <p>Badge order {PRECEDENCE.join(" > ")}. Readings become stale after 24 hours for hourly data, 6 hours for quarter-hour or delayed data, and 45 days for monthly data. Annual data keeps its anchor tag. Replay staleness is assessed as of 29 Dec 2026.</p>
+            {selectedRows.map((row) => <div className="provenance" key={row.city}><h3>{CITIES[row.city].name}</h3>
+              {Object.entries(row.readings).map(([key, reading]) => reading && <div className="provenance-row" key={key}>
+                <strong>{readingName[key as Metric]}</strong><span>{value(reading.value)}</span>
+                <BadgeLabel badge={reading.provenance} /><SourceRecord reading={reading} city={row.city} asOf={data.asOf} />
+              </div>)}
+              {!!data.datasets.find((dataset) => dataset.city === row.city)?.context.length &&
+                <h4>Additional archive and station records</h4>}
+              {data.datasets.find((dataset) => dataset.city === row.city)?.context.map((reading) =>
+                <div className="provenance-row" key={reading.source}><strong>{reading.source}</strong><span>{value(reading.value)}</span>
+                  <BadgeLabel badge={reading.provenance} /><SourceRecord reading={reading} city={row.city} asOf={data.asOf} /></div>,
+              )}
+            </div>)}
+          </div>
+        </details>
+      </>}
+
+      <footer className="footer"><strong>Smart Environmental Monitoring Observatory</strong>
+        <span>BMSIT&amp;M CSE · Guided by Prof. Vishakha Yadav</span>
+        <span>Ananya Priyadarshini · Kaniska Raj · Shashikala T · Sinchana S R</span>
+      </footer>
+    </div>
+  </main>;
+}
