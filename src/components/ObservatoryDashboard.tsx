@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import {
-  Activity, ArrowDownToLine, ArrowRight, ChevronDown, CircleHelp, Clock3, Database, Globe2,
+  Activity, ArrowDownToLine, ArrowRight, ChevronDown, CircleHelp, Clock3, Columns2, Database, Globe2,
   MapPin, Pause, Play, RotateCcw, SkipForward, SlidersHorizontal, Trash2, Volume2, Wind, Zap,
 } from "lucide-react";
 import {
-  CartesianGrid, Legend, Line, LineChart, PolarAngleAxis, PolarGrid, PolarRadiusAxis,
+  Area, AreaChart, CartesianGrid, Legend, PolarAngleAxis, PolarGrid, PolarRadiusAxis,
   Radar, RadarChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import {
@@ -32,7 +32,10 @@ const readingName: Record<Metric, string> = {
 };
 
 const numeral = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 });
+const compact = new Intl.NumberFormat("en-GB", { notation: "compact", maximumFractionDigits: 1 });
 const value = (n: number | null | undefined) => n == null ? "—" : numeral.format(n);
+const cityIds = ["berlin", "bengaluru"] as const;
+const citySubtitles = { berlin: "Germany", bengaluru: "BTM Layout, India" };
 function localTime(iso: string, city: City, date = true) {
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: CITIES[city].tz, hourCycle: "h23", hour: "2-digit", minute: "2-digit",
@@ -56,10 +59,14 @@ function ScorePair({ pillar, baseline, scenario }: { pillar: Pillar; baseline: E
     <dd>{value(baseline.pillars[pillar].score)} → {value(scenario.pillars[pillar].score)}</dd></>;
 }
 
+function reportMonth(reading: Reading, city: City) {
+  return new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: CITIES[city].tz })
+    .format(Date.parse(reading.at) - 1);
+}
+
 function SourceRecord({ reading, city, asOf }: { reading: Reading; city: City; asOf: string }) {
   const at = reading.cadence === "annual" || reading.cadence === "monthly"
-    ? new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: CITIES[city].tz })
-      .format(new Date(Date.parse(reading.at) - 1))
+    ? reportMonth(reading, city)
     : localTime(reading.at, city);
   const verifiedLink = reading.url && /^https?:\/\//i.test(reading.url);
   return <span className="source-record">
@@ -115,51 +122,103 @@ function PillarCard({ pillar, rows, evaluations, asOf }: {
   </article>;
 }
 
-function Trend({ dataset, rows, pillar, asOf }: {
-  dataset: ComparisonDataset; rows: DashboardRow[]; pillar: Pillar; asOf: string;
+function MonthlyNoise({ row, asOf }: { row: DashboardRow | undefined; asOf: string }) {
+  const day = row?.readings.noiseDay;
+  const night = row?.readings.noiseNight;
+  const report = day ?? night;
+  const scaleMax = Math.max(day?.value ?? 0, night?.value ?? 0) <= 90 ? 90 : 150;
+  return <article className="panel trend" data-pillar="noise">
+    <div className="trend-title">
+      <div><span className="trend-city"><Volume2 size={15} /> Bengaluru</span><h3>Monthly noise levels</h3></div>
+      {report && <span className="trend-period">{reportMonth(report, "bengaluru")}</span>}
+    </div>
+    <div className="monthly-chart" aria-label="Monthly day and night noise compared with their residential limits">
+      {[{ label: "Daytime", reading: day, limit: LIMITS.day }, { label: "Nighttime", reading: night, limit: LIMITS.night }]
+        .map(({ label, reading, limit }) => <div key={label} className="benchmark">
+          <div className="benchmark-label"><strong>{label}</strong><span>Limit {limit} dB(A)</span></div>
+          <div className="benchmark-value">{reading?.value.toFixed(1) ?? "—"} <small>dB(A)</small></div>
+          <div className="benchmark-track" aria-hidden="true">
+            {reading && <span className="benchmark-fill" style={{ width: reading.value / scaleMax * 100 + "%" }} />}
+            <span className="benchmark-limit" style={{ left: limit / scaleMax * 100 + "%" }} />
+          </div>
+          <div className="benchmark-scale" aria-hidden="true">
+            {[0, scaleMax / 3, 2 * scaleMax / 3, scaleMax].map((tick) => <span key={tick}>{tick}</span>)}
+          </div>
+          {reading && <SourceRecord city="bengaluru" reading={reading} asOf={asOf} />}
+        </div>)}
+    </div>
+    <div className="chart-key"><span><i className="series-key" /> Published monthly Leq</span><span><i className="threshold-key" /> Residential limit</span></div>
+  </article>;
+}
+
+const trendLabels: Record<Pillar, string> = {
+  air: "24-hour mean PM2.5", noise: "Ambient sound level", energy: "Grid demand", waste: "Simulated bin fill",
+};
+
+function Trend({ city, rows, pillar, asOf }: {
+  city: City; rows: DashboardRow[]; pillar: Pillar; asOf: string;
 }) {
-  const { name, key, unit, color } = definitions[pillar];
-  const city = dataset.city;
+  const { icon: Icon, key, unit, color } = definitions[pillar];
+  const gradient = useId();
+  if (pillar === "noise" && city === "bengaluru") return <MonthlyNoise row={rows.at(-1)} asOf={asOf} />;
+
   const data = rows.map((row) => {
     const sample = pillar === "air" ? row.air24.pm25 : row.readings[key];
-    const native = sample && sample.cadence !== "monthly"
+    const native = sample && !row.gaps[pillar] && sample.cadence !== "monthly"
       && (pillar !== "energy" || Date.parse(row.timestamp) - Date.parse(sample.at) < HOUR);
-    return { time: row.timestamp, value: row.gaps[pillar] || !native ? null : sample.value };
+    return { time: row.timestamp, value: native ? sample.value : null, sample: native ? sample : undefined };
   });
+  const readings = data.flatMap((point) => point.value === null ? [] : [point.value]);
+  const latest = data.findLast((point) => point.sample);
   const threshold = pillar === "air" ? WHO.pm25 : pillar === "noise" ? LIMITS.berlinNoise : pillar === "energy" ? LIMITS.grid : LIMITS.waste;
-  const last = rows.at(-1);
-  const monthly = pillar === "noise" && city === "bengaluru";
-  const benchmarks = monthly ? [{ key: "Day", reading: last?.readings.noiseDay, limit: LIMITS.day },
-    { key: "Night", reading: last?.readings.noiseNight, limit: LIMITS.night }] : [];
-  return <article className="panel trend">
-    <div className="trend-title"><h3>{CITIES[city].name}</h3><span>{monthly ? "Monthly Leq · October 2026" : pillar === "air" ? "24-hour PM2.5 · " + unit : name + " · " + unit}</span></div>
-    {monthly ? <div className="monthly-chart" aria-label="Monthly day and night noise compared with their limits">
-      {benchmarks.map(({ key, reading, limit }) => <div key={key}>
-        <div className="benchmark-label"><strong>{key}</strong><span>{reading?.value.toFixed(1) ?? "—"} dB(A) · limit {limit}</span></div>
-        <div className="benchmark-track">
-          {reading && <span className="benchmark-fill" style={{ width: Math.min(100, reading.value / 90 * 100) + "%" }} />}
-          <span className="benchmark-limit" style={{ left: limit / 90 * 100 + "%" }} />
-        </div>
-        {reading && <SourceRecord city={city} reading={reading} asOf={asOf} />}
-      </div>)}
-    </div> : <div className="chart-box">
+  const showThreshold = pillar !== "energy" || city !== "bengaluru" || readings.some((n) => n >= threshold);
+  const hasGaps = readings.length < data.length;
+  return <article className="panel trend" data-pillar={pillar}>
+    <div className="trend-title">
+      <div><span className="trend-city"><Icon size={15} /> {CITIES[city].name}</span><h3>{trendLabels[pillar]}</h3></div>
+      <span className="trend-period">{unit} · local time</span>
+    </div>
+    <dl className="chart-stats">
+      <div><dt>Latest plotted</dt><dd>{value(latest?.value)} <small>{unit}</small></dd></div>
+      <div><dt>Window low</dt><dd>{value(readings.length ? Math.min(...readings) : null)}</dd></div>
+      <div><dt>Window high</dt><dd>{value(readings.length ? Math.max(...readings) : null)}</dd></div>
+    </dl>
+    <div className="chart-box">
       <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={220}>
-        <LineChart data={data} margin={{ top: 12, right: 16, bottom: 4, left: 1 }}>
-          <CartesianGrid stroke="#e1e8e0" strokeDasharray="3 4" vertical={false} />
-          <XAxis dataKey="time" minTickGap={44} tickFormatter={(t: string) => localTime(t, city)} tick={{ fontSize: 11 }} />
-          <YAxis width={55} allowDecimals={false} domain={[0, "auto"]} tick={{ fontSize: 11 }} />
-          <Tooltip labelFormatter={(t) => localTime(String(t), city)} formatter={(n) => [value(Number(n)) + " " + unit, name]} />
-          <ReferenceLine y={threshold} stroke="#a66732" strokeDasharray="5 5" ifOverflow={city === "bengaluru" && pillar === "energy" ? "discard" : "extendDomain"} />
-          <Line type={pillar === "air" ? "stepAfter" : "linear"} dataKey="value" stroke={color} strokeWidth={2.3}
-            dot={city === "bengaluru" && pillar === "energy" ? { r: 2, strokeWidth: 0 } : false}
-            activeDot={{ r: 4 }} connectNulls={false} isAnimationActive={false} />
-        </LineChart>
+        <AreaChart accessibilityLayer data={data} margin={{ top: 13, right: 18, bottom: 6, left: 0 }}>
+          <defs><linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={color} stopOpacity={0.28} />
+            <stop offset="100%" stopColor={color} stopOpacity={0.02} />
+          </linearGradient></defs>
+          <CartesianGrid stroke="#e0e9e1" strokeDasharray="3 5" vertical={false} />
+          <XAxis dataKey="time" interval="preserveStartEnd" minTickGap={45} axisLine={false} tickLine={false} tickMargin={10}
+            tickFormatter={(t: string) => localTime(t, city)} tick={{ fontSize: 10, fill: "#4d6259" }} />
+          <YAxis width={38} allowDecimals={false} domain={[0, pillar === "waste" ? 100 : "auto"]} axisLine={false} tickLine={false}
+            tickMargin={7} tickFormatter={(n: number) => compact.format(n)} tick={{ fontSize: 11, fill: "#4d6259" }} />
+          <Tooltip filterNull={false} cursor={{ stroke: color, strokeDasharray: "3 4", strokeOpacity: 0.55 }}
+            content={({ active, label }) => {
+              const point = data.find((item) => item.time === label);
+              return active && point ? <div className="trend-tooltip">
+                <small>{localTime(point.time, city)}</small>
+                {point.sample ? <><strong>{value(point.value)} {unit}</strong><BadgeLabel badge={point.sample.provenance} /></>
+                  : <span>No reading at this time</span>}
+              </div> : null;
+            }} />
+          {showThreshold && <ReferenceLine y={threshold} stroke="#a66732" strokeDasharray="5 5" ifOverflow="extendDomain" />}
+          <Area type={pillar === "air" ? "stepAfter" : "linear"} dataKey="value" name={trendLabels[pillar]}
+            stroke={color} strokeWidth={2.7} fill={"url(#" + gradient + ")"} baseValue={0}
+            dot={readings.length === 1 || (city === "bengaluru" && pillar === "energy") ? { r: 2.5, strokeWidth: 0, fill: color } : false}
+            activeDot={{ r: 5, fill: color, stroke: "#fff", strokeWidth: 2 }} connectNulls={false} isAnimationActive={false} />
+        </AreaChart>
       </ResponsiveContainer>
-      {data.every((point) => point.value === null) && <div className="chart-empty">No observations in this interval</div>}
-    </div>}
-    {!monthly && <p className="chart-note">{pillar === "energy"
-      ? "Grid watch rule · >52,000 MW with irradiance <100 W/m² · missing intervals remain blank"
-      : "Reference threshold · " + threshold + " " + unit}</p>}
+      {!readings.length && <div className="chart-empty"><span>No observations in this interval</span></div>}
+    </div>
+    <div className="chart-key">
+      <span><i className="series-key" /> {trendLabels[pillar]}</span>
+      {showThreshold && <span><i className="threshold-key" /> {value(threshold)} {unit} {pillar === "energy" ? "load threshold" : "threshold"}</span>}
+      {hasGaps && <span className="chart-coverage">{readings.length} of {data.length} slots plotted</span>}
+    </div>
+    {pillar === "energy" && <p className="chart-note">Grid watch rule · &gt;52,000 MW with irradiance &lt;100 W/m²</p>}
   </article>;
 }
 
@@ -194,7 +253,8 @@ const leverInfo = [
 ] as const;
 
 export default function ObservatoryDashboard() {
-  const [city, setCity] = useState<CitySelection>("compare");
+  const [activeCity, setActiveCity] = useState<City>("berlin");
+  const [compare, setCompare] = useState(false);
   const [window, setWindow] = useState<Window>("24h");
   const [mode, setMode] = useState<Mode>("snapshot");
   const [period, setPeriod] = useState<ReplayPeriod>("review");
@@ -208,6 +268,7 @@ export default function ObservatoryDashboard() {
   const [failed, setFailed] = useState<{ query: string; message: string }>();
   const methodRef = useRef<HTMLDetailsElement>(null);
 
+  const city: CitySelection = compare ? "compare" : activeCity;
   const query = new URLSearchParams({ city, window, mode, period: mode === "replay" ? period : "review" }).toString();
   const data = loaded?.query === query ? loaded.payload : undefined;
   const error = failed?.query === query ? failed.message : undefined;
@@ -262,6 +323,22 @@ export default function ObservatoryDashboard() {
     setTickIdx(0);
   }
 
+  function showCity(id: City) {
+    if (compare || activeCity !== id) resetReplay();
+    setActiveCity(id);
+    setCompare(false);
+  }
+
+  function moveCityTab(event: KeyboardEvent<HTMLButtonElement>, id: City) {
+    const other = id === "berlin" ? "bengaluru" : "berlin";
+    const destinations: Record<string, City> = { ArrowLeft: other, ArrowRight: other, Home: "berlin", End: "bengaluru" };
+    const destination = destinations[event.key];
+    if (!destination) return;
+    event.preventDefault();
+    showCity(destination);
+    event.currentTarget.parentElement?.querySelector<HTMLButtonElement>("#city-tab-" + destination)?.focus();
+  }
+
   function download() {
     if (!data) return;
     const exported = data.datasets.flatMap((dataset) => dataset.rows.slice(0, active + 1)
@@ -293,10 +370,25 @@ export default function ObservatoryDashboard() {
     </section>
 
     <div className="page-width body-content">
+      <div className="city-navigation">
+        <div role="tablist" aria-label="Cities" className="city-tablist">
+          {cityIds.map((id) => <button key={id} type="button" role="tab" id={"city-tab-" + id}
+            aria-selected={activeCity === id} aria-controls={"city-panel-" + id} tabIndex={activeCity === id ? 0 : -1}
+            onClick={() => showCity(id)} onKeyDown={(event) => moveCityTab(event, id)}>
+            <MapPin size={17} aria-hidden="true" />
+            <span><strong>{CITIES[id].name}</strong><small>{citySubtitles[id]}</small></span>
+          </button>)}
+        </div>
+        <button type="button" className="action compare-toggle" aria-pressed={compare} onClick={() => { resetReplay(); setCompare((on) => !on); }}>
+          <Columns2 size={17} aria-hidden="true" /> Compare cities
+        </button>
+      </div>
+      {cityIds.filter((id) => id !== activeCity).map((id) =>
+        <div key={id} role="tabpanel" id={"city-panel-" + id} aria-labelledby={"city-tab-" + id} hidden />,
+      )}
+      <div role="tabpanel" id={"city-panel-" + activeCity}
+        aria-labelledby={compare ? undefined : "city-tab-" + activeCity} aria-label={compare ? "City comparison" : undefined}>
       <section className="panel controls" aria-label="Dashboard controls">
-        <label>View<select value={city} onChange={(event) => { resetReplay(); setCity(event.target.value as CitySelection); }}>
-          <option value="compare">Compare both cities</option><option value="berlin">Berlin</option><option value="bengaluru">Bengaluru · BTM Layout</option>
-        </select></label>
         <label>Window<select value={window} onChange={(event) => { resetReplay(); setWindow(event.target.value as Window); }}>
           <option value="12h">12 hours</option><option value="24h">24 hours</option><option value="48h">48 hours</option>
         </select></label>
@@ -355,10 +447,13 @@ export default function ObservatoryDashboard() {
 
         <section className="section-block" id="trends">
           <div className="section-heading"><div><h2>Observation trends</h2><p>Observed and modelled baselines through the selected frame. Times are local to each city.</p></div></div>
-          <div className="segmented" aria-label="Trend metric">{PILLARS.map((pillar) =>
-            <button type="button" key={pillar} aria-pressed={metric === pillar} onClick={() => setMetric(pillar)}>{definitions[pillar].name}</button>,
-          )}</div>
-          <div className="trend-grid">{data.datasets.map((dataset) => <Trend key={dataset.city} dataset={dataset}
+          <div className="segmented" role="group" aria-label="Trend metric">{PILLARS.map((pillar) => {
+            const { icon: Icon, name } = definitions[pillar];
+            return <button type="button" key={pillar} data-pillar={pillar} aria-pressed={metric === pillar} onClick={() => setMetric(pillar)}>
+              <Icon size={15} aria-hidden="true" />{name}
+            </button>;
+          })}</div>
+          <div className="trend-grid">{data.datasets.map((dataset) => <Trend key={dataset.city} city={dataset.city}
             rows={dataset.rows.slice(0, active + 1)} pillar={metric} asOf={data.asOf} />)}</div>
         </section>
 
@@ -384,12 +479,12 @@ export default function ObservatoryDashboard() {
                     pillar: { air: "Air", noise: "Noise", energy: "Energy", waste: "Waste" }[pillar],
                     baseline: baseline[index].pillars[pillar].score,
                     scenario: scenarios[index].pillars[pillar].score,
-                  }))} outerRadius="68%">
-                    <PolarGrid stroke="#d8e4db" />
+                  }))} outerRadius="72%">
+                    <PolarGrid stroke="#d8e4db" gridType="circle" />
                     <PolarAngleAxis dataKey="pillar" tick={{ fontSize: 12, fill: "#3d5850" }} />
                     <PolarRadiusAxis domain={[0, 100]} tick={false} axisLine={false} />
-                    <Radar name="Baseline" dataKey="baseline" stroke="#526b95" fill="#526b95" fillOpacity={0.16} isAnimationActive={false} />
-                    <Radar name="Scenario" dataKey="scenario" stroke="#1c8067" fill="#1c8067" fillOpacity={0.22} isAnimationActive={false} />
+                    <Radar name="Scenario" dataKey="scenario" stroke="#1c8067" fill="#1c8067" strokeWidth={2} fillOpacity={0.24} isAnimationActive={false} />
+                    <Radar name="Baseline" dataKey="baseline" stroke="#526b95" strokeDasharray="4 3" fill="none" strokeWidth={2} isAnimationActive={false} />
                     <Tooltip /><Legend />
                   </RadarChart>
                 </ResponsiveContainer>
@@ -439,6 +534,7 @@ export default function ObservatoryDashboard() {
           </div>
         </details>
       </>}
+      </div>
 
       <footer className="footer"><strong>Smart Environmental Monitoring Observatory</strong>
         <span>BMSIT&amp;M CSE · Guided by Prof. Vishakha Yadav</span>
