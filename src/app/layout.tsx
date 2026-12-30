@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Smart Environmental Monitoring Observatory",
-  description: "Explore environmental conditions, data provenance, and policy scenarios for Berlin and Bengaluru.",
+  title: "Environmental Observatory · Monitoring Dashboard",
+  description: "Monitor air quality, noise, electricity demand and waste in Berlin and Bengaluru, with sustainability scores and evidence-based event alerts.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

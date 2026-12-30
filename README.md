@@ -1,12 +1,6 @@
 # Smart Environmental Monitoring Observatory
 
-BCSP508 Review 2 · BMSIT&M CSE
-
-Guided by Prof. Vishakha Yadav
-
-Ananya Priyadarshini, Kaniska Raj, Shashikala T and Sinchana S R
-
-Compare four environmental pillars for central Berlin and Bengaluru’s BTM Layout. Inspect source periods and geographic coverage, replay the review windows, test policy levers, and export the selected scenario and elapsed replay frames as CSV.
+Compare four environmental indicators for central Berlin and Bengaluru’s BTM Layout. Inspect source periods and geographic coverage, replay archived observations, test policy levers, and export the selected scenario and elapsed replay frames as CSV.
 
 ## Run locally
 

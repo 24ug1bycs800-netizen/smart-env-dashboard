@@ -235,7 +235,7 @@ export async function bengaluruAdapter(end: number, slots: number, mode: Mode) {
   const reportStart = "2026-09-30T18:30:00.000Z";
   const fallbackNoise = (value: number, label: string) => ({
     ...reading(value, reportEnd, {
-      cadence: "monthly", provenance: "MEASURED", source: "KSPCB October 2026 " + label + " Leq · review brief",
+      cadence: "monthly", provenance: "MEASURED", source: "KSPCB October 2026 " + label + " Leq · reference",
       geography: "BTM Layout", url: KSPCB,
     }), periodStart: reportStart,
   });

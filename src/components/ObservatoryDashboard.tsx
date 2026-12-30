@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import {
-  Activity, ArrowDownToLine, ArrowRight, ChevronDown, CircleHelp, Clock3, Columns2, Database, Globe2,
+  Activity, ArrowDownToLine, ArrowRight, Bell, ChevronDown, CircleHelp, Clock3, Columns2, Database,
   MapPin, Pause, Play, Radar as RadarIcon, RotateCcw, ShieldCheck, SkipForward, SlidersHorizontal, Trash2, Volume2, Wind, Zap,
 } from "lucide-react";
 import {
@@ -20,10 +20,10 @@ import type {
 } from "@/types/observatory";
 
 const definitions = {
-  air: { name: "Air quality", icon: Wind, key: "pm25", unit: "µg/m³", color: "#287e72", image: "/air.jpg" },
-  noise: { name: "Ambient noise", icon: Volume2, key: "noiseDay", unit: "dB(A)", color: "#8661ae", image: "/noise.jpg" },
-  energy: { name: "Grid energy", icon: Zap, key: "grid", unit: "MW", color: "#ad6d25", image: "/energy.jpg" },
-  waste: { name: "Solid waste", icon: Trash2, key: "waste", unit: "%", color: "#527f4d", image: "/waste.jpg" },
+  air: { name: "Air quality", icon: Wind, key: "pm25", metric: "PM2.5", unit: "µg/m³", color: "#287e72" },
+  noise: { name: "Ambient noise", icon: Volume2, key: "noiseDay", metric: "Sound level", unit: "dB(A)", color: "#8661ae" },
+  energy: { name: "Grid energy", icon: Zap, key: "grid", metric: "Electricity demand", unit: "MW", color: "#ad6d25" },
+  waste: { name: "Solid waste", icon: Trash2, key: "waste", metric: "Simulated bin fill", unit: "%", color: "#527f4d" },
 } as const;
 const readingName: Record<Metric, string> = {
   pm25: "PM2.5 (µg/m³)", pm10: "PM10 (µg/m³)", no2: "NO₂ (µg/m³)", aqi: "US AQI",
@@ -37,6 +37,7 @@ const compact = new Intl.NumberFormat("en-GB", { notation: "compact", maximumFra
 const value = (n: number | null | undefined) => n == null ? "—" : numeral.format(n);
 const cityIds = ["berlin", "bengaluru"] as const;
 const citySubtitles = { berlin: "Germany", bengaluru: "BTM Layout, India" };
+const pillarLabels = { air: "Air", noise: "Noise", energy: "Energy", waste: "Waste" };
 const eventPriorities = { high: "High priority", review: "Review", low: "Low priority" };
 function localTime(iso: string, city: City, date = true) {
   return new Intl.DateTimeFormat("en-GB", {
@@ -82,14 +83,25 @@ function CityScore({ row, evaluation }: { row: DashboardRow; evaluation: Evaluat
   const result = evaluation.composite;
   return <article className="city-score">
     <div className="city-score-top">
-      <div><h2>{city.name}</h2><span>{city.area}</span></div>
-      <span className="time-label"><Clock3 size={13} /> {localTime(row.timestamp, row.city)}</span>
+      <div><h3>{city.name}</h3><span>{city.area}</span></div>
+      <span className="time-label" title="Frame time in the city's time zone"><Clock3 size={13} aria-hidden="true" /> {localTime(row.timestamp, row.city)}</span>
     </div>
     <div className="index-line"><strong>{value(result)}</strong><span>/ 100</span><b className={"zone zone-" + (result === null ? "gap" : result >= 75 ? "optimal" : result >= 50 ? "moderate" : "intervention")}>{zone(result)}</b></div>
     <div className="index-scale" aria-label="CSI scale with thresholds at 50 and 75">
       {result !== null && <span style={{ left: result + "%" }} />}
     </div>
     <div className="scale-axis"><span>0</span><span>50</span><span>75</span><span>100</span></div>
+    <ul className="score-breakdown" aria-label="Scores by indicator">
+      {PILLARS.map((pillar) => {
+        const score = evaluation.pillars[pillar].score;
+        return <li key={pillar}>
+          <div><span>{pillarLabels[pillar]}</span><strong>{value(score)}</strong></div>
+          <span className="score-track" aria-hidden="true">
+            {score !== null && <span style={{ width: score + "%" }} />}
+          </span>
+        </li>;
+      })}
+    </ul>
     <div className="sdg-strip">
       {([11, 12, 13] as const).map((id) =>
         <div key={id}><span>SDG {id}</span><strong>{value(evaluation.sdg[id])}</strong></div>,
@@ -140,19 +152,21 @@ function EventCard({ event, city }: { event: EnvironmentalEvent; city: City }) {
 function PillarCard({ pillar, rows, evaluations, asOf }: {
   pillar: Pillar; rows: DashboardRow[]; evaluations: Evaluation[]; asOf: string;
 }) {
-  const { name, icon: Icon, key, unit, image } = definitions[pillar];
-  return <article className="panel pillar">
-    <div className="pillar-image" style={{ backgroundImage: "linear-gradient(0deg,#102d28c7,#152c2e26), url(" + image + ")" }}>
-      <h3><Icon size={18} /> {name}</h3>
-    </div>
+  const { name, icon: Icon, key, metric, unit } = definitions[pillar];
+  return <article className="panel pillar" data-pillar={pillar}>
+    <header className="pillar-heading">
+      <span className="pillar-icon"><Icon size={17} aria-hidden="true" /></span>
+      <div><h3>{name}</h3><small>{pillar === "noise" && rows.length === 1 && rows[0].city === "bengaluru" ? "Daytime Leq" : metric}</small></div>
+    </header>
     {rows.map((row, index) => {
       const sample = row.readings[key];
       const status = evaluations[index].pillars[pillar];
       const night = row.readings.noiseNight;
       const annual = row.readings.annualWaste;
       return <div className="pillar-row" key={row.city}>
-        <div className="pillar-row-name"><strong>{CITIES[row.city].name}</strong><QualityBadges primary={status.badge} badges={status.badges} /></div>
+        {rows.length > 1 && <strong className="pillar-city">{CITIES[row.city].name}</strong>}
         <div className="metric"><strong>{value(sample?.value)}</strong>{sample && <span>{unit}</span>}</div>
+        <QualityBadges primary={status.badge} badges={status.badges} />
         {pillar === "air" && row.air24.pm25 && <small>PM2.5 · 24-hour mean {value(row.air24.pm25.value)} µg/m³</small>}
         {pillar === "noise" && night && <small>{night.value.toFixed(1)} dB(A) night · limits {LIMITS.day} day / {LIMITS.night} night</small>}
         {pillar === "energy" && row.readings.sun && <small>Irradiance {value(row.readings.sun.value)} W/m²</small>}
@@ -319,6 +333,7 @@ export default function ObservatoryDashboard() {
   const baseline = data ? selectedRows.map((row) => sensitive ? evaluate(row, data.asOf, true) : row.baseline) : [];
   const scenarios = data ? selectedRows.map((row) => evaluate(row, data.asOf, sensitive, levers)) : [];
   const alerts = scenarios.flatMap(({ alerts }, index) => alerts.map((alert) => ({ ...alert, city: selectedRows[index].city })));
+  const alertNoun = alerts.length === 1 ? "alert" : "alerts";
   const hasScenario = Object.values(levers).some(Boolean);
 
   useEffect(() => {
@@ -394,23 +409,22 @@ export default function ObservatoryDashboard() {
 
   return <main>
     <header className="topbar"><div className="page-width topbar-inner">
-      <a href="#" className="brand"><span className="brand-icon"><Activity size={20} /></span> Environmental Observatory</a>
-      <nav aria-label="Sections"><a href="#events">Events</a><a href="#trends">Trends</a><a href="#simulator">Simulator</a><a href="#audit">Audit</a></nav>
-      <div className="header-alerts" aria-live="polite"><span />{!data ? "Alerts pending" : alerts.length + (alerts.length === 1 ? " threshold alert" : " threshold alerts")}</div>
+      <a href="#overview" className="brand"><span className="brand-icon"><Activity size={19} aria-hidden="true" /></span> Environmental Observatory</a>
+      <nav aria-label="Sections"><a href="#overview">Overview</a><a href="#events">Events</a><a href="#trends">Trends</a><a href="#simulator">Simulator</a><a href="#audit">Audit</a></nav>
+      <a href="#threshold-alerts" className="header-alerts" data-active={alerts.length > 0} aria-live="polite"
+        aria-label={data ? `${alerts.length} threshold ${alertNoun}` : "Loading alerts"}>
+        <Bell size={14} aria-hidden="true" />
+        {data ? <span>{alerts.length} <span className="alert-qualifier">threshold </span>{alertNoun}</span> : "Loading alerts"}
+      </a>
     </div></header>
 
-    <section className="hero">
-      <div className="page-width hero-inner">
-        <p className="hero-context"><Globe2 size={15} /> BMSIT&amp;M · BCSP508 Review 2</p>
-        <h1>Smart Environmental<br />Monitoring Observatory</h1>
-        <p>Explore air, noise, energy and waste in Berlin and Bengaluru, and test how policy changes could affect each city’s sustainability indicators.</p>
-        <div className="hero-locations">{(Object.keys(CITIES) as City[]).map((id) =>
-          <span key={id}><MapPin size={13} /> {CITIES[id].area} <span className="coordinates">{CITIES[id].point}</span></span>,
-        )}</div>
-      </div>
-    </section>
-
     <div className="page-width body-content">
+      <section className="overview-heading" id="overview" aria-labelledby="overview-title">
+        <h1 id="overview-title">Monitoring overview</h1>
+        <p>{compare ? "Central Berlin and BTM Layout, Bengaluru" : CITIES[activeCity].area}
+          {!compare && <span>{CITIES[activeCity].point}</span>}
+        </p>
+      </section>
       <div className="city-navigation">
         <div role="tablist" aria-label="Cities" className="city-tablist">
           {cityIds.map((id) => <button key={id} type="button" role="tab" id={"city-tab-" + id}
@@ -437,7 +451,7 @@ export default function ObservatoryDashboard() {
           <option value="snapshot">Snapshot</option><option value="replay">Replay</option>
         </select></label>
         {mode === "replay" && <label>Replay period<select value={period} onChange={(event) => { resetReplay(); setPeriod(event.target.value as ReplayPeriod); }}>
-          <option value="review">29 Dec review</option><option value="grid-gap">24 Dec grid gap</option>
+          <option value="review">29 Dec archive</option><option value="grid-gap">24 Dec grid gap</option>
         </select></label>}
         <button type="button" className="action fill" onClick={download} disabled={!data}><ArrowDownToLine size={16} /> Export CSV</button>
         {mode === "replay" && <div className="replay-controls">
@@ -458,35 +472,37 @@ export default function ObservatoryDashboard() {
       {!data && !error && <div className="panel message" role="status">Loading observations…</div>}
 
       {data && <>
-        <section className="section-block" aria-labelledby="csi-title">
-          <div className="section-heading"><div><h2 id="csi-title">Composite Sustainability Index</h2>
-            <p>The overall Sustainability Score combines air, noise, energy, and waste indicators drawn from different source periods and areas.</p></div>
-            <a className="text-link" href="#method" onClick={() => {
-              if (methodRef.current) methodRef.current.open = true;
-            }}><CircleHelp size={16} /> Method &amp; provenance</a></div>
-          <div className="csi-grid">{selectedRows.map((row, i) => <CityScore key={row.city} row={row} evaluation={scenarios[i]} />)}</div>
-        </section>
+        <div className="overview-grid" data-compare={compare}>
+          <section className="overview-section" aria-labelledby="csi-title">
+            <div className="overview-label"><h2 id="csi-title">Sustainability score</h2>
+              <a className="text-link" href="#method" onClick={() => {
+                if (methodRef.current) methodRef.current.open = true;
+              }}><CircleHelp size={15} aria-hidden="true" /> Method</a>
+            </div>
+            <div className="csi-grid">{selectedRows.map((row, i) => <CityScore key={row.city} row={row} evaluation={scenarios[i]} />)}</div>
+          </section>
+          <section className="overview-section" aria-labelledby="pillars-title">
+            <div className="overview-label"><h2 id="pillars-title">Environmental readings</h2>
+              {hasScenario && <span>Policy scenario</span>}
+            </div>
+            <div className="pillar-grid">{PILLARS.map((pillar) =>
+              <PillarCard key={pillar} pillar={pillar} rows={hasScenario ? selectedRows.map((row) => ({
+                ...row, ...simulate(row, levers),
+              })) : selectedRows} evaluations={scenarios} asOf={data.asOf} />,
+            )}</div>
+          </section>
+        </div>
 
         <EventAlerts rows={selectedRows} />
 
-        <details className="panel alert-panel" open={alerts.length > 0}>
-          <summary><Activity size={18} /><strong>{alerts.length ? alerts.length + (alerts.length === 1 ? " threshold alert" : " threshold alerts") : "No threshold alerts"}</strong>
+        <details className="panel alert-panel" id="threshold-alerts" open={alerts.length > 0}>
+          <summary><Bell size={17} aria-hidden="true" /><strong>{alerts.length ? alerts.length + (alerts.length === 1 ? " threshold alert" : " threshold alerts") : "No threshold alerts"}</strong>
             <span>{hasScenario ? "Policy scenario" : "Selected observations"} <ChevronDown size={15} /></span></summary>
           {alerts.length > 0 && <ul>{alerts.map((alert) => <li key={alert.city + alert.id}>
             <BadgeLabel badge={alert.severity} />
             <div><strong>{CITIES[alert.city].name} · {alert.title}</strong><p>{alert.recommendation}</p></div>
           </li>)}</ul>}
         </details>
-
-        <section className="section-block" aria-labelledby="pillars-title">
-          <div className="section-heading"><div><h2 id="pillars-title">Environmental pillars</h2>
-            <p>{hasScenario ? "Scenario readings and their underlying sources." : "Baseline readings, source cadence and status."}</p></div></div>
-          <div className="pillar-grid">{PILLARS.map((pillar) =>
-            <PillarCard key={pillar} pillar={pillar} rows={hasScenario ? selectedRows.map((row) => ({
-              ...row, ...simulate(row, levers),
-            })) : selectedRows} evaluations={scenarios} asOf={data.asOf} />,
-          )}</div>
-        </section>
 
         <section className="section-block" id="trends">
           <div className="section-heading"><div><h2>Observation trends</h2><p>Observed and modelled baselines through the selected frame. Times are local to each city.</p></div></div>
@@ -519,7 +535,7 @@ export default function ObservatoryDashboard() {
               {PILLARS.every((pillar) => scenarios[index].pillars[pillar].score !== null) ? <div className="radar-box">
                 <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={210}>
                   <RadarChart data={PILLARS.map((pillar) => ({
-                    pillar: { air: "Air", noise: "Noise", energy: "Energy", waste: "Waste" }[pillar],
+                    pillar: pillarLabels[pillar],
                     baseline: baseline[index].pillars[pillar].score,
                     scenario: scenarios[index].pillars[pillar].score,
                   }))} outerRadius="72%">
@@ -553,7 +569,7 @@ export default function ObservatoryDashboard() {
             <div className="formula-grid">{PILLARS.map((pillar) => <div key={pillar}>
               <strong>{definitions[pillar].name}</strong><span>{(sensitive ? SENSITIVITY[pillar] : WEIGHTS[pillar]) * 100}%</span>
             </div>)}</div>
-            <p>CSI is the weighted mean of the four normalized scores. Sensitivity mode blends 70% of the alternate weighted mean with 30% of the lowest pillar score. An incomplete pillar leaves CSI blank.</p>
+            <p>The Sustainability Score (CSI) is the weighted mean of four normalized indicators. Source periods and coverage areas vary by indicator. Sensitivity mode blends 70% of the alternate weighted mean with 30% of the lowest indicator score. An incomplete indicator leaves the score blank.</p>
             <ul>
               <li>Air = 100 − 20 × worst ratio to the WHO 24-hour guideline. The score can use an hourly value when a complete mean is unavailable. Air alerts require a complete 24-hour mean.</li>
               <li>Noise = 100 − 2 × max(0, loudest available Leq − 40).</li>
@@ -581,11 +597,6 @@ export default function ObservatoryDashboard() {
         </details>
       </>}
       </div>
-
-      <footer className="footer"><strong>Smart Environmental Monitoring Observatory</strong>
-        <span>BMSIT&amp;M CSE · Guided by Prof. Vishakha Yadav</span>
-        <span>Ananya Priyadarshini · Kaniska Raj · Shashikala T · Sinchana S R</span>
-      </footer>
     </div>
   </main>;
 }
