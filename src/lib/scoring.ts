@@ -59,11 +59,15 @@ export function rollingAir(
     if (samples.some((sample) => !sample)) continue;
     const readings = samples.filter((sample): sample is Reading => Boolean(sample));
     const representative = readings.find((sample) => sample.provenance === "SIMULATED") ?? readings[23];
+    const publicationTimes = readings.map((sample) => Date.parse(sample.publishedAt ?? ""));
+    const latestPublication = Math.max(...publicationTimes);
     means[pollutant] = {
       ...representative,
       value: readings.reduce((sum, sample) => sum + sample.value, 0) / 24,
       at: new Date(end).toISOString(),
       periodStart: new Date(end - 24 * HOUR).toISOString(),
+      publishedAt: representative.provenance !== "SIMULATED" && Number.isFinite(latestPublication)
+        ? new Date(latestPublication).toISOString() : undefined,
       cadence: "daily",
       source: representative.provenance === "SIMULATED" ? "24-hour mean containing fixture data" : "24-hour mean of source hours",
     };

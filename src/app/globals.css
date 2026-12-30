@@ -180,13 +180,19 @@ details[open] > summary > span svg { transform: rotate(180deg); }
 .chart-empty span { border-radius: 6px; background: white; padding: 6px 10px; }
 .chart-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 .chart-key span { display: inline-flex; align-items: center; gap: 6px; }
-.limit-label i, .comparison-key { width: 15px; border-top: 2px dashed var(--limit-color, #526b95); }
+.limit-label i { width: 15px; border-top: 2px dashed var(--limit-color, #526b95); }
 .gap-key { width: 14px; height: 9px; background: #e2e8f0; border-radius: 2px; }
-.trend-tooltip { display: grid; justify-items: start; gap: 5px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; box-shadow: 0 6px 20px #17372e1c; }
-.trend-tooltip small, .trend-tooltip > span:not(.badge) { color: var(--muted); font-size: 11px; }
+.chart-status { display: inline-block; justify-self: start; padding: 1px 6px; border-radius: 4px; background: #e9eef4; color: #425365; font-size: 10px; line-height: 1.55; font-weight: 700; }
+.chart-status-live { background: #dcf4e7; color: #155b3e; }
+.chart-status-delayed { background: #fff0d5; color: #75440d; }
+.chart-status-modelled { background: #e4f0fc; color: #245080; }
+.chart-status-simulated { background: #f0e7fa; color: #663a84; }
+.chart-heading p + .chart-status { margin-top: 5px; }
+.trend-tooltip { display: grid; justify-items: start; gap: 5px; max-width: min(270px, 75vw); white-space: normal; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; box-shadow: 0 6px 20px #17372e1c; }
+.trend-tooltip small { color: var(--muted); font-size: 11px; }
 .trend-tooltip strong { color: var(--ink); font-size: 15px; }
-.tooltip-series { display: grid; justify-items: start; gap: 3px; border-top: 1px solid var(--line); padding-top: 4px; min-width: 142px; }
-.tooltip-series > span:first-child { color: var(--muted); font-size: 11px; }
+.tooltip-series { display: grid; justify-items: start; gap: 3px; width: 100%; border-top: 1px solid var(--line); padding-top: 4px; }
+.tooltip-series-title { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; font-weight: 650; }
 
 .sim-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,275px),1fr)); }
 .levers, .radar-panel { padding: 15px; min-width: 0; }

@@ -7,7 +7,7 @@ import {
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import { CITIES, HOUR, LIMITS, PILLARS, SLOT, WHO } from "@/lib/scoring";
-import type { City, ComparisonDataset, DashboardRow, Metric, Pillar, Pollutant, Reading } from "@/types/observatory";
+import type { City, ComparisonDataset, DashboardRow, Metric, Mode, Pillar, Pollutant, Reading } from "@/types/observatory";
 
 const icons = { air: Wind, noise: Volume2, energy: Zap, waste: Trash2 };
 const tabs = { air: "Air quality", noise: "Noise", energy: "Energy", waste: "Waste" };
@@ -17,8 +17,21 @@ const monthColors = { day: "#7748a3", night: "#526b95" };
 const limitColor = "#a14c26";
 const axisColor = "#526575";
 const number = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 });
+const exactNumber = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 20 });
 const compact = new Intl.NumberFormat("en-GB", { notation: "compact", maximumFractionDigits: 1 });
 const measurement = (n: number | undefined) => n === undefined ? "—" : number.format(n);
+const statuses = {
+  Live: { dash: undefined },
+  Delayed: { dash: "9 4" },
+  Modelled: { dash: "9 3 2 3" },
+  Simulated: { dash: "1 5" },
+  Recorded: { dash: "4 4" },
+};
+
+type ChartStatus = keyof typeof statuses;
+type ChartContext = { mode: Mode; asOf: number };
+type ChartValue = { reading: Reading; status: ChartStatus };
+type SeriesKey = `${City}-${ChartStatus}`;
 
 interface ChartSpec {
   title: string;
@@ -29,14 +42,10 @@ interface ChartSpec {
   threshold?: { text: string; at: number };
 }
 
-interface ChartPoint {
+type ChartPoint = Partial<Record<SeriesKey, number>> & {
   at: number;
-  berlin?: number;
-  bengaluru?: number;
-  berlinSim?: number;
-  bengaluruSim?: number;
-  samples: Partial<Record<City, Reading>>;
-}
+  samples: Partial<Record<City, ChartValue>>;
+};
 
 type ChartCity = { city: City; rows: DashboardRow[] };
 export interface TrendSelection {
@@ -49,8 +58,38 @@ export interface TrendSelection {
 function timeFormatter(timeZone: string, fullDate = false) {
   return new Intl.DateTimeFormat("en-GB", {
     timeZone, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-    ...(fullDate ? { year: "numeric", timeZoneName: "short" } : {}),
+    ...(fullDate ? { year: "numeric", second: "2-digit", timeZoneName: "short" } : {}),
   });
+}
+
+function chartValue(reading: Reading, { mode, asOf }: ChartContext): ChartValue {
+  const age = Math.abs(asOf - Date.parse(reading.at));
+  if (reading.provenance === "SIMULATED") return { reading, status: "Simulated" };
+  if (reading.provenance === "MODELLED") return { reading, status: "Modelled" };
+  if (reading.provenance === "DELAYED" || reading.cadence === "monthly") return { reading, status: "Delayed" };
+  if (mode === "snapshot" && reading.provenance === "MEASURED" && reading.cadence === "snapshot") {
+    return { reading, status: age <= SLOT ? "Live" : "Delayed" };
+  }
+  return { reading, status: "Recorded" };
+}
+
+function StatusBadge({ status }: { status: ChartStatus }) {
+  return <b className={"chart-status chart-status-" + status.toLowerCase()}>{status}</b>;
+}
+
+function TooltipReading({ label, sample, unit, clock }: {
+  label: string; sample?: ChartValue; unit: string; clock: Intl.DateTimeFormat;
+}) {
+  if (!sample) return <div className="tooltip-series"><span>{label}</span><small>No reading</small></div>;
+  const { reading, status } = sample;
+  const timing = reading.periodStart || reading.cadence === "monthly" ? "Period ended" : status === "Simulated" ? "Simulated for" : "Reading time";
+  return <div className="tooltip-series">
+    <div className="tooltip-series-title">{label}<StatusBadge status={status} /></div>
+    <strong>{exactNumber.format(reading.value)} {unit}</strong>
+    <small>{timing} <time dateTime={reading.at}>{clock.format(Date.parse(reading.at))}</time></small>
+    {reading.publishedAt ? <small>Last updated <time dateTime={reading.publishedAt}>{clock.format(Date.parse(reading.publishedAt))}</time></small>
+      : status !== "Simulated" && <small>Source update time unavailable</small>}
+  </div>;
 }
 
 function readingForPlot(row: DashboardRow, spec: ChartSpec) {
@@ -61,7 +100,7 @@ function readingForPlot(row: DashboardRow, spec: ChartSpec) {
   if (age >= -SLOT && age < lifetime) return reading;
 }
 
-function timeline(cities: ChartCity[], spec: ChartSpec) {
+function timeline(cities: ChartCity[], spec: ChartSpec, context: ChartContext) {
   const points = new Map<number, ChartPoint>();
   for (const { city, rows } of cities) {
     for (const row of rows) {
@@ -70,9 +109,9 @@ function timeline(cities: ChartCity[], spec: ChartSpec) {
       points.set(at, point);
       const reading = readingForPlot(row, spec);
       if (!reading) continue;
-      point.samples[city] = reading;
-      const key: City | `${City}Sim` = reading.provenance === "SIMULATED" ? `${city}Sim` : city;
-      point[key] = reading.value;
+      const sample = chartValue(reading, context);
+      point.samples[city] = sample;
+      point[`${city}-${sample.status}`] = reading.value;
     }
   }
   return [...points.values()].sort((a, b) => a.at - b.at);
@@ -98,8 +137,8 @@ function ReferenceLabel({ text, at, unit, color }: { text: string; at: number; u
   </span>;
 }
 
-function TrendChart({ cities, spec }: { cities: ChartCity[]; spec: ChartSpec }) {
-  const points = timeline(cities, spec);
+function TrendChart({ cities, spec, context }: { cities: ChartCity[]; spec: ChartSpec; context: ChartContext }) {
+  const points = timeline(cities, spec, context);
   const compare = cities.length > 1;
   const zone = compare ? "UTC" : CITIES[cities[0].city].tz;
   const clock = timeFormatter(zone);
@@ -108,7 +147,12 @@ function TrendChart({ cities, spec }: { cities: ChartCity[]; spec: ChartSpec }) 
   const last = points.at(-1)?.at ?? first;
   const hasValues = points.some((point) => Object.keys(point.samples).length > 0);
   const intervals = hasValues ? missingIntervals(points) : [];
-  const hasSimulated = points.some(({ berlinSim, bengaluruSim }) => berlinSim !== undefined || bengaluruSim !== undefined);
+  const chartStatuses = Object.keys(statuses) as ChartStatus[];
+  const plotted = cities.flatMap(({ city }) => chartStatuses.flatMap((status) => {
+    const key = `${city}-${status}` as const;
+    return points.some((point) => point[key] !== undefined) ? [{ city, status, key }] : [];
+  }));
+  const visibleStatuses = chartStatuses.filter((status) => plotted.some((series) => series.status === status));
   const series = cities.map(({ city }) => ({
     city,
     sample: points.findLast((point) => point.samples[city])?.samples[city],
@@ -122,9 +166,10 @@ function TrendChart({ cities, spec }: { cities: ChartCity[]; spec: ChartSpec }) 
       <div className="chart-series">
         {series.map(({ city, sample, available }) => <div className="chart-reading" key={city} style={{ "--series": cityColors[city] } as CSSProperties}>
           <span><i aria-hidden="true" />{CITIES[city].name}</span>
-          <strong title={sample ? "Latest plotted reading · " + readingClock.format(Date.parse(sample.at)) : "No readings in this window"}>
-            {measurement(sample?.value)} {sample && <small>{spec.unit}</small>}
+          <strong title={sample ? "Latest plotted reading · " + readingClock.format(Date.parse(sample.reading.at)) : "No readings in this window"}>
+            {measurement(sample?.reading.value)} {sample && <small>{spec.unit}</small>}
           </strong>
+          {sample && <StatusBadge status={sample.status} />}
           {available < points.length && <small className="chart-coverage">{available}/{points.length} slots</small>}
         </div>)}
       </div>
@@ -145,59 +190,58 @@ function TrendChart({ cities, spec }: { cities: ChartCity[]; spec: ChartSpec }) 
             tickMargin={7} tick={{ fontSize: 11, fill: axisColor }} />
           {intervals.map(([from, to]) => <ReferenceArea key={from} x1={from} x2={to} fill="#cbd5e1" fillOpacity={0.27} stroke="none" />)}
           {spec.threshold && <ReferenceLine y={spec.threshold.at} stroke={limitColor} strokeDasharray="6 4" />}
-          <Tooltip filterNull={false} cursor={{ stroke: "#7890a3", strokeDasharray: "4 4" }}
+          <Tooltip filterNull={false} isAnimationActive={false} cursor={{ stroke: "#7890a3", strokeDasharray: "4 4" }}
             content={({ active, label }) => {
               const point = points.find((item) => item.at === Number(label));
               return active && point ? <div className="trend-tooltip">
                 <small>{readingClock.format(point.at)}</small>
-                {cities.map(({ city }) => {
-                  const reading = point.samples[city];
-                  return <div className="tooltip-series" key={city}>
-                    <span>{CITIES[city].name}</span>
-                    {reading ? <><strong>{measurement(reading.value)} {spec.unit}</strong>
-                      <small>{reading.provenance} · {readingClock.format(Date.parse(reading.at))}</small></>
-                      : <small>No reading</small>}
-                  </div>;
-                })}
+                {cities.map(({ city }) => <TooltipReading key={city} label={CITIES[city].name}
+                  sample={point.samples[city]} unit={spec.unit} clock={readingClock} />)}
               </div> : null;
             }} />
-          {cities.flatMap(({ city }) => ([city, `${city}Sim`] as const).map((key) => <Line key={key} type="stepAfter"
+          {plotted.map(({ city, status, key }) => <Line key={key} type="stepAfter"
             dataKey={key} name={CITIES[city].name} stroke={cityColors[city]} strokeWidth={2.4}
-            strokeDasharray={key.endsWith("Sim") ? "5 4" : undefined} dot={false}
-            activeDot={{ r: 4, stroke: "white", strokeWidth: 2 }} connectNulls={false} isAnimationActive={false} />))}
-          {cities.flatMap(({ city }) => ([city, `${city}Sim`] as const).flatMap((key) =>
+            strokeDasharray={statuses[status].dash} strokeLinecap="round" dot={false}
+            activeDot={{ r: 4, stroke: "white", strokeWidth: 2 }} connectNulls={false} isAnimationActive={false} />)}
+          {plotted.flatMap(({ city, status, key }) =>
             points.flatMap((point, i) => point[key] !== undefined && points[i - 1]?.[key] === undefined
               && points[i + 1]?.[key] === undefined ? [<ReferenceDot key={key + point.at} x={point.at} y={point[key]}
-                r={3.5} fill={cityColors[city]} stroke="#fff" />] : []),
-          ))}
+                r={status === "Live" ? 5 : 3.5} fill={status === "Live" ? cityColors[city] : "white"}
+                stroke={cityColors[city]} strokeWidth={2} />] : []))}
         </LineChart>
       </ResponsiveContainer>
       {!hasValues && <div className="chart-empty"><span>No readings in this window</span></div>}
     </div>
-    {(spec.threshold || hasSimulated || intervals.length > 0) && <figcaption className="chart-key">
+    {(spec.threshold || visibleStatuses.length > 0 || intervals.length > 0) && <figcaption className="chart-key">
+      {visibleStatuses.map((status) => <span key={status}>
+        <svg aria-hidden="true" width="27" height="9" viewBox="0 0 27 9">
+          <path d="M2 4.5h23" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray={statuses[status].dash} />
+          {status === "Live" && <circle cx="14" cy="4.5" r="3.5" fill="currentColor" />}
+        </svg>{status}
+      </span>)}
       {spec.threshold && <ReferenceLabel text={spec.threshold.text} at={spec.threshold.at} unit={spec.unit} color={limitColor} />}
-      {hasSimulated && <span><i className="comparison-key" aria-hidden="true" />Simulated</span>}
       {intervals.length > 0 && <span><i className="gap-key" aria-hidden="true" />Data gap</span>}
     </figcaption>}
   </figure>;
 }
 
-function MonthlyNoiseChart({ dataset, active }: { dataset: ComparisonDataset; active: number }) {
+function MonthlyNoiseChart({ dataset, active, context }: { dataset: ComparisonDataset; active: number; context: ChartContext }) {
   const row = dataset.rows[active];
   const months = (dataset.monthlyNoise ?? []).filter(({ at }) => row && Date.parse(at) <= Date.parse(row.timestamp));
   const recent = months.at(-1);
   const day = recent?.day ?? row?.readings.noiseDay;
   const night = recent?.night ?? row?.readings.noiseNight;
   const month = new Intl.DateTimeFormat("en-GB", { month: "short", year: "2-digit", timeZone: CITIES.bengaluru.tz });
+  const clock = timeFormatter(CITIES.bengaluru.tz, true);
   const report = day ?? night;
   const chartData = months.length ? months : report ? [{ at: report.at, day, night }] : [];
-  const bars = chartData.map(({ at, day, night }) => ({
-    month: month.format(Date.parse(at) - 1), day: day?.value, night: night?.value,
-  }));
+  const bars = chartData.map(({ at, day, night }) => ({ at, day: day?.value, night: night?.value }));
+  const monthLabel = (at: string) => month.format(Date.parse(at) - 1);
   const chartMax = Math.ceil(Math.max(80, ...bars.flatMap((item) => [item.day ?? 0, item.night ?? 0])) * 1.1 / 10) * 10;
   return <figure className="panel chart-panel" aria-label="Bengaluru monthly noise">
     <div className="chart-heading">
-      <div><h3>Bengaluru noise</h3><p>dB(A) · Monthly reports{report && " · Latest " + month.format(Date.parse(report.at) - 1)}</p></div>
+      <div><h3>Bengaluru noise</h3><p>dB(A) · Monthly reports{report && " · Latest " + monthLabel(report.at)}</p>
+        {report && <StatusBadge status={chartValue(report, context).status} />}</div>
       <div className="chart-series">
         {([{ key: "day", name: "Daytime", reading: day }, { key: "night", name: "Nighttime", reading: night }] as const).map(({ key, name, reading }) =>
           <div key={key} className="chart-reading" style={{ "--series": monthColors[key] } as CSSProperties}>
@@ -210,9 +254,16 @@ function MonthlyNoiseChart({ dataset, active }: { dataset: ComparisonDataset; ac
       <ResponsiveContainer width="100%" height="100%" minWidth={0}>
         <BarChart accessibilityLayer data={bars} margin={{ top: 20, right: 16, left: 0, bottom: 4 }}>
           <CartesianGrid stroke="#e5eaf0" strokeDasharray="3 4" vertical={false} />
-          <XAxis dataKey="month" axisLine={false} tickLine={false} tickMargin={9} tick={{ fontSize: 11, fill: axisColor }} />
+          <XAxis dataKey="at" tickFormatter={monthLabel} axisLine={false} tickLine={false} tickMargin={9} tick={{ fontSize: 11, fill: axisColor }} />
           <YAxis domain={[0, chartMax]} axisLine={false} tickLine={false} width={42} tick={{ fontSize: 11, fill: axisColor }} />
-          <Tooltip formatter={(n) => number.format(Number(n)) + " dB(A)"} cursor={{ fill: "#eef1f5" }} />
+          <Tooltip isAnimationActive={false} cursor={{ fill: "#eef1f5" }} content={({ active, label }) => {
+            const readings = chartData.find(({ at }) => at === label);
+            return active && readings ? <div className="trend-tooltip">
+              <small>{monthLabel(readings.at)}</small>
+              <TooltipReading label="Daytime" sample={readings.day && chartValue(readings.day, context)} unit="dB(A)" clock={clock} />
+              <TooltipReading label="Nighttime" sample={readings.night && chartValue(readings.night, context)} unit="dB(A)" clock={clock} />
+            </div> : null;
+          }} />
           <Bar name="Daytime" dataKey="day" fill={monthColors.day} maxBarSize={36} radius={[4, 4, 0, 0]} isAnimationActive={false} />
           <Bar name="Nighttime" dataKey="night" fill={monthColors.night} maxBarSize={36} radius={[4, 4, 0, 0]} isAnimationActive={false} />
           <ReferenceLine y={LIMITS.day} stroke={monthColors.day} strokeDasharray="6 4" />
@@ -229,10 +280,12 @@ function MonthlyNoiseChart({ dataset, active }: { dataset: ComparisonDataset; ac
   </figure>;
 }
 
-export default function ObservationTrends({ datasets, active, selection, onChange }: {
-  datasets: ComparisonDataset[]; active: number; selection: TrendSelection; onChange: (selection: TrendSelection) => void;
+export default function ObservationTrends({ datasets, active, mode, asOf, selection, onChange }: {
+  datasets: ComparisonDataset[]; active: number; mode: Mode; asOf: string;
+  selection: TrendSelection; onChange: (selection: TrendSelection) => void;
 }) {
   const { metric, pollutant, airPeriod, energySeries } = selection;
+  const context = { mode, asOf: Date.parse(asOf) };
   const cities = datasets.map(({ city, rows }) => ({ city, rows: rows.slice(0, active + 1) }));
   const btmNoise = metric === "noise" ? datasets.find(({ city }) => city === "bengaluru") : undefined;
   const spec: ChartSpec = metric === "air" ? {
@@ -275,8 +328,8 @@ export default function ObservationTrends({ datasets, active, selection, onChang
       ? "Berlin shows Germany’s grid. Bengaluru shows Karnataka’s grid."
       : cities[0].city === "berlin" ? "Germany-wide demand" : "Karnataka-wide demand"}</p>}
     <div className="trend-grid">
-      {(!btmNoise || cities.length > 1) && <TrendChart key={spec.title} cities={btmNoise ? cities.filter(({ city }) => city === "berlin") : cities} spec={spec} />}
-      {btmNoise && <MonthlyNoiseChart dataset={btmNoise} active={active} />}
+      {(!btmNoise || cities.length > 1) && <TrendChart key={spec.title} cities={btmNoise ? cities.filter(({ city }) => city === "berlin") : cities} spec={spec} context={context} />}
+      {btmNoise && <MonthlyNoiseChart dataset={btmNoise} active={active} context={context} />}
     </div>
   </section>;
 }

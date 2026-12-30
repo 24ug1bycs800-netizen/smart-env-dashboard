@@ -396,7 +396,7 @@ export default function ObservatoryDashboard() {
           </section>
         </div>
 
-        <ObservationTrends datasets={datasets} active={active} selection={trend} onChange={setTrend} />
+        <ObservationTrends datasets={datasets} active={active} mode={data.mode} asOf={data.asOf} selection={trend} onChange={setTrend} />
 
         <EventAlerts rows={selectedRows} />
 
