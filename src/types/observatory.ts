@@ -15,6 +15,7 @@ export interface Reading {
   value: number;
   at: string;
   periodStart?: string;
+  publishedAt?: string;
   cadence: Cadence;
   provenance: Provenance;
   source: string;
@@ -91,6 +92,7 @@ export interface ComparisonDataset {
   city: City;
   rows: DashboardRow[];
   context: Reading[];
+  monthlyNoise?: { at: string; day?: Reading; night?: Reading }[];
 }
 
 export interface DashboardPayload {
@@ -98,6 +100,7 @@ export interface DashboardPayload {
   window: Window;
   period: ReplayPeriod;
   asOf: string;
+  checkedAt: string;
   datasets: ComparisonDataset[];
 }
 

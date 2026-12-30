@@ -54,7 +54,10 @@ section[id], details[id] { scroll-margin-top: 76px; }
 .controls { display: flex; flex-wrap: wrap; gap: 12px; padding: 10px 12px; align-items: end; border-top: 0; border-radius: 0 0 11px 11px; }
 .controls label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; font-weight: 700; }
 .controls select { border: 1px solid #d5e1e9; border-radius: 7px; min-height: 36px; color: var(--ink); background: #f9fbfd; min-width: 100px; padding: 0 8px; }
-.controls .fill { margin-left: auto; }
+.control-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-left: auto; }
+.refresh-status { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.refresh-status .action { padding-inline: 9px; }
+.refresh-status time { color: var(--ink); font-weight: 600; }
 .action, .text-link { display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-weight: 700; font-size: 12px; white-space: nowrap; }
 .action { padding: 8px 12px; min-height: 36px; border: 1px solid #d0dfe6; border-radius: 7px; color: var(--green); background: #fff; }
 .action:not(:disabled):hover { border-color: #83aa95; background: #eaf5ec; }
@@ -165,13 +168,19 @@ details[open] > summary > span svg { transform: rotate(180deg); }
 .pillar-row small { font-size: 11px; line-height: 1.35; color: var(--muted); }
 .source-record { display: grid; gap: 2px; font-size: 11px; color: var(--muted); line-height: 1.35; }
 .source-record a { font-weight: 600; text-decoration: underline; text-decoration-color: #a6beae; text-underline-offset: 2px; color: var(--green); }
+.reading-time { display: block; color: var(--muted); font-size: 10px; line-height: 1.4; }
+.reading-time time { color: var(--ink); font-variant-numeric: tabular-nums; }
+.reading-secondary { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 4px; }
 
 [data-pillar="air"] { --chart-color: #287e72; --chart-tint: #e8f5f0; }
 [data-pillar="noise"] { --chart-color: #78529d; --chart-tint: #f2ebf7; }
 [data-pillar="energy"] { --chart-color: #925719; --chart-tint: #fbf2df; }
 [data-pillar="waste"] { --chart-color: #487347; --chart-tint: #ebf4e7; }
-.segmented { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.trend-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.segmented { display: flex; flex-wrap: wrap; gap: 6px; }
 .segmented button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--muted); padding: 6px 11px; font-size: 12px; font-weight: 700; }
+.pollutant-select { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 650; color: var(--muted); }
+.pollutant-select select { border: 1px solid var(--line); color: var(--ink); background: white; border-radius: 6px; padding: 5px 8px; }
 .segmented button:hover, .segmented button[aria-pressed="true"] { color: var(--chart-color); background: var(--chart-tint); border-color: color-mix(in srgb, var(--chart-color), white 55%); }
 .trend { padding: clamp(13px, 2vw, 22px); min-width: 0; overflow: hidden; border-top: 2px solid var(--chart-color); background: linear-gradient(140deg, var(--chart-tint), white 36%); }
 .trend-title, .panel-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -185,19 +194,25 @@ details[open] > summary > span svg { transform: rotate(180deg); }
 .chart-stats dt { margin-bottom: 3px; color: var(--muted); font-size: 11px; }
 .chart-stats dd { margin: 0; font-size: clamp(15px, 2.2vw, 22px); font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .chart-stats small { color: var(--muted); white-space: nowrap; font-size: 11px; font-weight: 400; }
+.chart-stats .reading-time { margin-top: 3px; }
 .chart-box { position: relative; height: clamp(238px, 29vw, 320px); }
 .chart-empty { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; color: var(--muted); pointer-events: none; }
 .chart-empty span { border-radius: 6px; background: white; padding: 6px 10px; }
 .chart-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 15px; padding-top: 11px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 .chart-key span { display: inline-flex; align-items: center; gap: 6px; }
 .series-key { width: 15px; border-top: 3px solid var(--chart-color); border-radius: 3px; }
+.comparison-key { width: 15px; border-top: 2px dashed #526b95; }
 .threshold-key { width: 15px; border-top: 2px dashed #a66732; }
 .chart-coverage { margin-left: auto; font-variant-numeric: tabular-nums; }
 .chart-note { margin: 7px 0 0; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .trend-tooltip { display: grid; justify-items: start; gap: 5px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; box-shadow: 0 6px 20px #17372e1c; }
 .trend-tooltip small, .trend-tooltip > span:not(.badge) { color: var(--muted); font-size: 11px; }
 .trend-tooltip strong { color: var(--ink); font-size: 15px; }
+.tooltip-series { display: grid; justify-items: start; gap: 3px; border-top: 1px solid var(--line); padding-top: 4px; min-width: 142px; }
+.tooltip-series > span:first-child { color: var(--muted); font-size: 11px; }
 .monthly-chart { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,230px),1fr)); gap: 15px; margin: 18px 0 15px; }
+.monthly-history h4 { margin: 8px 0 3px; font-size: 13px; }
+.monthly-history .chart-box { height: 235px; }
 .benchmark { display: grid; align-content: start; gap: 4px; padding: 14px; border: 1px solid #e8ddef; border-radius: 10px; background: #fffcff; }
 .benchmark-label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; }
 .benchmark-label span { color: #694e34; font-size: 11px; }
@@ -256,7 +271,7 @@ td .badge { margin-left: 4px; }
   .chart-coverage { margin-left: 0; }
   .controls { gap: 7px; }
   .controls select { min-width: 85px; }
-  .controls .fill { margin-left: 0; }
+  .control-actions { margin-left: 0; }
   .section-heading { flex-wrap: wrap; align-items: start; gap: 7px; }
   .pillar-grid { gap: 8px; }
   .pillar-heading { padding-inline: 9px; gap: 6px; }

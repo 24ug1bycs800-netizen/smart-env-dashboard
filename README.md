@@ -15,10 +15,10 @@ Open [localhost:3000](http://localhost:3000). Use `npm run lint` and `npm run bu
 
 ## Dashboard and data
 
-- **Snapshot** shows current Berlin inputs and the Bengaluru review archive through 29 December 2026 at 06:30 IST. Berlin fetches are cached server-side for up to five minutes, with a one-minute TTL for noise. The browser refreshes the snapshot once a minute.
+- **Snapshot** checks both cities once a minute while the dashboard is visible and checks again when it regains visibility. Berlin uses its public feeds with server-side caches. Bengaluru fetches hourly Open-Meteo air and weather data near BTM Layout and reads the latest published KPTCL demand workbooks for the Karnataka grid. Model inputs are cached for five minutes, and workbook discovery is cached for ten. The dashboard distinguishes its refresh time from each reading’s source time.
 - **Replay** aligns both cities on the same UTC timeline with per-city local time labels. Berlin replay uses deterministic fixtures. Bengaluru replay uses archive intervals and explicit gaps. Select **24 Dec grid gap**, then open the energy chart or audit table to inspect the missing Karnataka workbook day.
 - **Berlin sources** include [Open-Meteo air](https://open-meteo.com/en/docs/air-quality-api), [Open-Meteo weather](https://open-meteo.com/en/docs), [SMARD](https://www.smard.de/en/energy-data-compact/electricity), and [Sensor.Community](https://sensor.community/). Bin fill and reconstructed noise history are simulated. The SMARD fallback profile is in `data/berlin/smard_fallback.json`.
-- **Bengaluru sources** include the supplied `data/bengaluru/Bengaluru-Data.zip`. A same-named ZIP at the project root or matching CSVs extracted anywhere under `data/bengaluru/` can override files by case-insensitive basename. CPCB residential noise limits are 55 dB(A) day and 45 dB(A) night. October BTM Layout reports 65.7 day and 61.0 night. BBMP’s reported 5,500 t/day is an annual reference for FY 2023–24. The Bengaluru bin-fill time series is a separate simulation.
+- **Bengaluru sources** include [Open-Meteo](https://open-meteo.com/en/docs), the [KPTCL load curve index](https://loadcurve.kptcl.net/LoadCurveUpload/lcdownloadview.asp), and the supplied `data/bengaluru/Bengaluru-Data.zip`. A same-named ZIP at the project root or matching extracted CSVs under `data/bengaluru/` can override files by case-insensitive basename. The KSPCB noise series and BBMP annual waste reference come from the local archive. CPCB residential noise limits are 55 dB(A) day and 45 dB(A) night. The October BTM Layout report gives 65.7 day and 61.0 night. The Bengaluru bin-fill time series is a separate simulation.
 - **Optional configuration**. Set `SMARD_ENDPOINT` to a server-side URL returning `{"series":[[1767000000000,48000]],"unit":"MW"}`. Timestamps are epoch milliseconds and values are MW unless `unit` is `MWh` for quarter-hour totals. Set `OPENAQ_API_KEY` to include nearby station PM2.5 as an independently sourced record in the provenance drawer. Both integrations work with the default configuration when these variables are absent.
 
 ## API
@@ -32,7 +32,7 @@ Open [localhost:3000](http://localhost:3000). Use `npm run lint` and `npm run bu
 | `mode` | `snapshot`, `replay` |
 | `period` | `review`, or `grid-gap` in replay |
 
-The response contains a dataset per city with ISO timestamps, nullable inputs, source metadata, gap reasons, baseline scores and baseline alerts. CSV uses the exact column order specified in the brief. Missing inputs and undefined indices are empty fields. Berlin exports modelled US AQI when the upstream value is available. The Bengaluru archive and PM2.5 scenarios leave AQI blank.
+The response contains a dataset per city with ISO timestamps, nullable inputs, source metadata, gap reasons, baseline scores and baseline alerts. A separate `checkedAt` timestamp identifies API response generation time. CSV uses the exact column order specified in the brief. Missing inputs and undefined indices are empty fields. Both snapshots export modelled US AQI when it is available. Replay and PM2.5 scenarios leave AQI blank.
 
 ## Method
 

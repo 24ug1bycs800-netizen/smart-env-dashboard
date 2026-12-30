@@ -5,6 +5,7 @@ import { parse } from "csv-parse/sync";
 import { strFromU8, unzipSync } from "fflate";
 import type { Mode, Observation, Pollutant, Reading } from "@/types/observatory";
 import { gridMissingAt, HOUR, POLLUTANTS, rollingAir } from "@/lib/scoring";
+import { getBtmAir, getBtmWeather, getKarnatakaLoad } from "./bengaluru-feeds";
 import { json, latest, reading, type Series, timestamps, ttl } from "./shared";
 
 type CsvRecord = Record<string, string | undefined>;
@@ -72,8 +73,10 @@ function ms(row: CsvRecord, endpoint: "start" | "end") {
 
 function sourceReading(row: CsvRecord, value: number, time: number, cadence: Reading["cadence"],
   provenance: Reading["provenance"], source: string, geography: string) {
+  const publication = Date.parse(field(row, "published", "published_ist", "published_at") ?? "");
   return reading(value, time, {
     cadence, provenance, source,
+    publishedAt: Number.isFinite(publication) ? new Date(publication).toISOString() : undefined,
     geography: field(row, "geography", "area", "station") ?? geography,
     url: field(row, "url", "source_url", "link"),
   });
@@ -218,18 +221,26 @@ const getOpenAQ = ttl(15 * 60_000, async (): Promise<Reading[]> => {
 });
 
 export async function bengaluruAdapter(end: number, slots: number, mode: Mode) {
-  const [data, enrichment] = await Promise.all([loadData(), mode === "snapshot" ? getOpenAQ() : []]);
+  const snapshot = mode === "snapshot";
+  const [data, enrichment, liveAir, liveWeather, publishedGrid] = await Promise.all([
+    loadData(), snapshot ? getOpenAQ() : [], snapshot ? getBtmAir() : undefined, snapshot ? getBtmWeather() : undefined,
+    snapshot ? getKarnatakaLoad() : undefined,
+  ]);
   const fixture = (value: number, at: number, source: string, geography: string, cadence: Reading["cadence"] = "15-min") =>
     reading(Math.round(value * 10) / 10, at, { cadence, provenance: "SIMULATED", source, geography });
-  const latestAirAt = Math.max(...data.air.pm25.keys(), ...data.airSnapshots.pm25.keys());
-  const airValue = (at: number, pollutant: Pollutant) =>
-    data.air[pollutant].size
-      ? data.air[pollutant].get(at)
-      : fixture({ pm25: 18, pm10: 37, no2: 21 }[pollutant] + 4 * Math.sin(at / HOUR / 4), at,
-        "Bengaluru air fixture", "Simulated Bengaluru grid", "hourly");
+  const lastAir = Object.fromEntries(POLLUTANTS.map((pollutant) => [
+    pollutant, latest(new Map([...data.air[pollutant], ...data.airSnapshots[pollutant], ...(liveAir?.[pollutant] ?? [])]), end),
+  ])) as Partial<Record<Pollutant, Reading>>;
+  const gridSeries = new Map([...data.grid, ...(publishedGrid ?? [])]);
+  const lastSun = latest(new Map([...data.sun, ...(liveWeather?.sun ?? [])]), end);
+  const airValue = (at: number, pollutant: Pollutant) => liveAir?.[pollutant].get(at) ?? data.air[pollutant].get(at)
+    ?? (!liveAir?.[pollutant].size && !data.air[pollutant].size && !data.airSnapshots[pollutant].size
+      ? fixture({ pm25: 18, pm10: 37, no2: 21 }[pollutant] + 4 * Math.sin(at / HOUR / 4), at,
+        "Bengaluru air fixture", "Simulated Bengaluru grid", "hourly") : undefined);
   const airAtSlot = (at: number, pollutant: Pollutant) => {
     const hourly = Math.floor(at / HOUR) * HOUR;
-    return data.air[pollutant].get(hourly) ?? data.airSnapshots[pollutant].get(at) ?? airValue(hourly, pollutant);
+    return liveAir?.[pollutant].get(hourly) ?? data.air[pollutant].get(hourly)
+      ?? data.airSnapshots[pollutant].get(at) ?? airValue(hourly, pollutant);
   };
   const reportEnd = Date.parse("2026-10-31T18:30:00Z");
   const reportStart = "2026-09-30T18:30:00.000Z";
@@ -244,33 +255,42 @@ export async function bengaluruAdapter(end: number, slots: number, mode: Mode) {
     const hourIST = (hourly / HOUR + 5.5) % 24 + (at - hourly) / HOUR;
     const bin = 25 + ((hourIST + 17) % 24) * 2.6;
     const missingGridDay = gridMissingAt(at);
-    const recentGrid = latest(data.grid, at);
+    const recentGrid = latest(gridSeries, at);
     const gridAge = recentGrid ? at - Date.parse(recentGrid.at) : Infinity;
     const exactGrid = !missingGridDay && recentGrid && gridAge < (recentGrid.cadence === "hourly" ? HOUR : 1)
       ? recentGrid : undefined;
     const delayedGrid = !missingGridDay && at === end && mode === "snapshot" ? recentGrid : undefined;
-    const grid = exactGrid || delayedGrid || (!missingGridDay && !data.grid.size
+    const grid = exactGrid || delayedGrid || (!missingGridDay && !gridSeries.size
       ? fixture(13200 + 3100 * Math.sin((hourIST - 7) * Math.PI / 12), at, "Karnataka demand fixture", "Simulated Karnataka grid") : undefined);
-    const freshSun = data.sun.get(hourly);
+    const freshSun = liveWeather?.sun.get(hourly) ?? data.sun.get(hourly);
     const sunFixture = hourIST > 6 && hourIST < 18 ? 680 * Math.sin((hourIST - 6) * Math.PI / 12) : 0;
-    const air24 = rollingAir(at, airValue);
+    // A complete 24-hour mean uses one model feed when the current frame is in that feed.
+    const air24 = rollingAir(at, (stamp, pollutant) => liveAir?.[pollutant].has(hourly)
+      ? liveAir[pollutant].get(stamp) : airValue(stamp, pollutant));
     for (const p of POLLUTANTS) {
       const daily = latest(data.daily[p], at);
       if ((!air24[p] || air24[p]?.provenance === "SIMULATED") && daily && at - Date.parse(daily.at) < 24 * HOUR) air24[p] = daily;
     }
     const pm25 = airAtSlot(at, "pm25");
+    const latestSnapshot = snapshot && at === end;
     const gaps: Observation["gaps"] = {};
-    if (!pm25) gaps.air = hourly > latestAirAt ? "Bengaluru archive has ended" : "Hourly PM2.5 observation missing";
+    if (!pm25) gaps.air = latestSnapshot && lastAir.pm25
+      ? "Current PM2.5 unavailable. Showing the last available reading." : "Hourly PM2.5 observation missing";
     if (missingGridDay) gaps.energy = "Karnataka workbook gap · 24 Dec 2026 (IST)";
     else if (!grid) gaps.energy = "Karnataka demand observation missing";
     return {
       city: "bengaluru", timestamp: new Date(at).toISOString(), gaps, air24,
       readings: {
-        pm25, pm10: airAtSlot(at, "pm10"), no2: airAtSlot(at, "no2"),
+        pm25: pm25 ?? (latestSnapshot ? lastAir.pm25 : undefined),
+        pm10: airAtSlot(at, "pm10") ?? (latestSnapshot ? lastAir.pm10 : undefined),
+        no2: airAtSlot(at, "no2") ?? (latestSnapshot ? lastAir.no2 : undefined),
+        aqi: liveAir?.aqi.get(hourly),
         noiseDay: latest(data.day, at) ?? (!data.day.size && at >= reportEnd ? fallbackNoise(65.7, "day") : undefined),
         noiseNight: latest(data.night, at) ?? (!data.night.size && at >= reportEnd ? fallbackNoise(61, "night") : undefined),
         grid,
-        sun: freshSun ?? (!data.sun.size ? fixture(sunFixture, at, "Bengaluru irradiance fixture", "Simulated Bengaluru grid", "hourly") : undefined),
+        sun: freshSun ?? (latestSnapshot ? lastSun : undefined)
+          ?? (!data.sun.size && !liveWeather?.sun.size ? fixture(sunFixture, at, "Bengaluru irradiance fixture", "Simulated Bengaluru grid", "hourly") : undefined),
+        temperature: liveWeather?.temperature.get(hourly),
         waste: fixture(bin, at, "District bin-fill model · 07:00 collection", "Simulated BTM Layout district"),
         annualWaste: latest(data.annual, at) ?? (!data.annual.size ? reading(5500, Date.parse("2024-03-31T18:30:00Z"), {
           cadence: "annual", provenance: "ANCHOR", source: "BBMP FY 2023–24 estimate · archive reference (t/day)",
@@ -279,5 +299,8 @@ export async function bengaluruAdapter(end: number, slots: number, mode: Mode) {
       },
     };
   });
-  return { rows, context: [...data.context.filter((item) => Date.parse(item.at) <= end), ...enrichment] };
+  const monthlyNoise = [...new Set([...data.day.keys(), ...data.night.keys()])].filter((at) => at <= end)
+    .sort((first, second) => first - second)
+    .map((at) => ({ at: new Date(at).toISOString(), day: data.day.get(at), night: data.night.get(at) }));
+  return { rows, context: [...data.context.filter((item) => Date.parse(item.at) <= end), ...enrichment], monthlyNoise };
 }

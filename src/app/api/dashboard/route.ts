@@ -28,12 +28,13 @@ export async function GET(request: Request) {
   const asOf = new Date(selectedMode === "replay" ? REVIEW_END : now).toISOString();
   const targets: City[] = selected === "compare" ? ["berlin", "bengaluru"] : [selected];
   const datasets = await Promise.all(targets.map(async (id) => {
-    const end = selectedMode === "replay" ? replayEnd : id === "bengaluru" ? REVIEW_END : Math.floor(now / SLOT) * SLOT;
-    const { rows, context } = await adapters[id](end, windows[selectedWindow] + EVENT_LOOKBACK_SLOTS, selectedMode);
+    const end = selectedMode === "replay" ? replayEnd : Math.floor(now / SLOT) * SLOT;
+    const { rows, context, monthlyNoise } = await adapters[id](end, windows[selectedWindow] + EVENT_LOOKBACK_SLOTS, selectedMode);
     const visible = rows.slice(EVENT_LOOKBACK_SLOTS);
     return {
       city: id,
       context,
+      monthlyNoise,
       rows: visible.map((row, index) => ({
         ...row,
         baseline: evaluate(row, asOf),
@@ -43,6 +44,8 @@ export async function GET(request: Request) {
       })),
     };
   }));
-  const payload: DashboardPayload = { datasets, window: selectedWindow, mode: selectedMode, period: period as ReplayPeriod, asOf };
+  const payload: DashboardPayload = {
+    datasets, window: selectedWindow, mode: selectedMode, period: period as ReplayPeriod, asOf, checkedAt: new Date().toISOString(),
+  };
   return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
 }

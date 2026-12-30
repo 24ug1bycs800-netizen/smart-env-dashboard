@@ -150,5 +150,5 @@ export async function berlinAdapter(end: number, slots: number, mode: Mode) {
       },
     };
   });
-  return { rows, context: [] as Reading[] };
+  return { rows, context: [] as Reading[], monthlyNoise: undefined };
 }
