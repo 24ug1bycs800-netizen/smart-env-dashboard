@@ -47,3 +47,11 @@ The CSI is an illustrative project index using 30% air, 25% noise, 25% energy an
 The air alert uses complete 24-hour averages. The air score can use hourly samples when a complete average is unavailable. Air averages that contain fallback hours carry simulated provenance. Snapshot and replay clocks are documented in the interface, and individual source timestamps remain visible in the audit and provenance drawer. City indices combine neighbourhood, model-grid, state or national and municipal data with different observation periods. Interpret them as scenario aids within each city.
 
 Policy adjustments are clamped to their documented bounds and preserve gaps. The same evaluation computes scenario scores, thresholds, alert text and CSV counts. Annual values remain historical anchors. The KSPCB monthly noise readings appear as reference levels and in their own monthly chart.
+
+## Event detection and response
+
+The event layer evaluates each city and frame independently using the original observations. It checks unusually large PM2.5 increases against up to 12 hours of earlier, distinct source samples. It also evaluates 24-hour air exceedances, noise limits, concurrent high demand and low irradiance, and simulated waste capacity. The API returns ranked events alongside the baseline and its threshold alerts. Existing CSV alert counts continue to describe the threshold alerts for the selected policy scenario.
+
+The prototype starts each event at a 12% prior probability. It updates the prior odds with reliability-weighted likelihood ratios. Correlated signals in an evidence group contribute at most once. The model combines an air spike and noise exceedance when their observation times are within 90 minutes. Historical or older sources contribute less, and simulated values have zero evidential weight. The prior, likelihoods and weights are design assumptions that have yet to be calibrated against labelled cases.
+
+The response gate creates an in-app review record only for the newest snapshot, at 85% confidence or higher, with at least two recent independent evidence groups and at least one measured source. Replay and hypothetical adjustments cannot trigger a response. Review records are generated for the returned frame and use deterministic identifiers. The prototype has no external actuator or persistent action store.

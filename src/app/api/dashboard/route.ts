@@ -1,5 +1,6 @@
 import { berlinAdapter } from "@/lib/adapters/berlin";
 import { bengaluruAdapter } from "@/lib/adapters/bengaluru";
+import { detectEvents, EVENT_LOOKBACK_SLOTS } from "@/lib/events";
 import { evaluate, GAP_END, REVIEW_END, SLOT } from "@/lib/scoring";
 import type { City, CitySelection, DashboardPayload, Mode, ReplayPeriod, Window } from "@/types/observatory";
 
@@ -28,8 +29,19 @@ export async function GET(request: Request) {
   const targets: City[] = selected === "compare" ? ["berlin", "bengaluru"] : [selected];
   const datasets = await Promise.all(targets.map(async (id) => {
     const end = selectedMode === "replay" ? replayEnd : id === "bengaluru" ? REVIEW_END : Math.floor(now / SLOT) * SLOT;
-    const { rows, context } = await adapters[id](end, windows[selectedWindow], selectedMode);
-    return { city: id, context, rows: rows.map((row) => ({ ...row, baseline: evaluate(row, asOf) })) };
+    const { rows, context } = await adapters[id](end, windows[selectedWindow] + EVENT_LOOKBACK_SLOTS, selectedMode);
+    const visible = rows.slice(EVENT_LOOKBACK_SLOTS);
+    return {
+      city: id,
+      context,
+      rows: visible.map((row, index) => ({
+        ...row,
+        baseline: evaluate(row, asOf),
+        events: detectEvents(row, rows.slice(index, index + EVENT_LOOKBACK_SLOTS), {
+          mode: selectedMode, asOf: Date.parse(asOf), isLatest: index === visible.length - 1,
+        }),
+      })),
+    };
   }));
   const payload: DashboardPayload = { datasets, window: selectedWindow, mode: selectedMode, period: period as ReplayPeriod, asOf };
   return Response.json(payload, { headers: { "Cache-Control": "no-store" } });

@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import {
   Activity, ArrowDownToLine, ArrowRight, ChevronDown, CircleHelp, Clock3, Columns2, Database, Globe2,
-  MapPin, Pause, Play, RotateCcw, SkipForward, SlidersHorizontal, Trash2, Volume2, Wind, Zap,
+  MapPin, Pause, Play, Radar as RadarIcon, RotateCcw, ShieldCheck, SkipForward, SlidersHorizontal, Trash2, Volume2, Wind, Zap,
 } from "lucide-react";
 import {
   Area, AreaChart, CartesianGrid, Legend, PolarAngleAxis, PolarGrid, PolarRadiusAxis,
@@ -13,8 +13,9 @@ import {
   BASELINE, CITIES, csvRow, evaluate, formatCsv, HOUR, isStale, LEVER_LIMITS, LIMITS, PILLARS,
   PRECEDENCE, simulate, SENSITIVITY, WEIGHTS, WHO, zone,
 } from "@/lib/scoring";
+import { AUTO_CONFIDENCE, EVENT_PRIOR } from "@/lib/events";
 import type {
-  Badge, City, CitySelection, ComparisonDataset, DashboardPayload, DashboardRow, Evaluation,
+  Badge, City, CitySelection, ComparisonDataset, DashboardPayload, DashboardRow, EnvironmentalEvent, Evaluation,
   Levers, Metric, Mode, Pillar, Reading, ReplayPeriod, Window,
 } from "@/types/observatory";
 
@@ -36,6 +37,7 @@ const compact = new Intl.NumberFormat("en-GB", { notation: "compact", maximumFra
 const value = (n: number | null | undefined) => n == null ? "—" : numeral.format(n);
 const cityIds = ["berlin", "bengaluru"] as const;
 const citySubtitles = { berlin: "Germany", bengaluru: "BTM Layout, India" };
+const eventPriorities = { high: "High priority", review: "Review", low: "Low priority" };
 function localTime(iso: string, city: City, date = true) {
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: CITIES[city].tz, hourCycle: "h23", hour: "2-digit", minute: "2-digit",
@@ -59,14 +61,14 @@ function ScorePair({ pillar, baseline, scenario }: { pillar: Pillar; baseline: E
     <dd>{value(baseline.pillars[pillar].score)} → {value(scenario.pillars[pillar].score)}</dd></>;
 }
 
-function reportMonth(reading: Reading, city: City) {
+function reportMonth(at: string, city: City) {
   return new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: CITIES[city].tz })
-    .format(Date.parse(reading.at) - 1);
+    .format(Date.parse(at) - 1);
 }
 
 function SourceRecord({ reading, city, asOf }: { reading: Reading; city: City; asOf: string }) {
   const at = reading.cadence === "annual" || reading.cadence === "monthly"
-    ? reportMonth(reading, city)
+    ? reportMonth(reading.at, city)
     : localTime(reading.at, city);
   const verifiedLink = reading.url && /^https?:\/\//i.test(reading.url);
   return <span className="source-record">
@@ -93,6 +95,45 @@ function CityScore({ row, evaluation }: { row: DashboardRow; evaluation: Evaluat
         <div key={id}><span>SDG {id}</span><strong>{value(evaluation.sdg[id])}</strong></div>,
       )}
     </div>
+  </article>;
+}
+
+function EventAlerts({ rows }: { rows: DashboardRow[] }) {
+  const active = rows.flatMap((row) => (row.events ?? []).map((event) => ({ ...event, city: row.city })))
+    .sort((first, second) => second.confidence - first.confidence || first.id.localeCompare(second.id));
+  return <section className="section-block" id="events" aria-labelledby="events-title">
+    <div className="section-heading">
+      <div><h2 id="events-title">Event alerts</h2><p>Source observations in the selected frame, ranked by Bayesian confidence.</p></div>
+      <span className="event-tally"><RadarIcon size={16} aria-hidden="true" /> {active.length} {active.length === 1 ? "event" : "events"}</span>
+    </div>
+    {active.length ? <div className="event-grid">
+      {active.map((event) => <EventCard event={event} city={event.city} key={event.id} />)}
+    </div> : <div className="panel event-empty">No unusual events detected in this frame.</div>}
+  </section>;
+}
+
+function EventCard({ event, city }: { event: EnvironmentalEvent; city: City }) {
+  const decision = event.automation;
+  return <article className="panel event-card" data-priority={event.priority}>
+    <div className="event-top">
+      <div><span className="event-city">{CITIES[city].name}</span><h3>{event.title}</h3></div>
+      <span className="event-priority">{eventPriorities[event.priority]}</span>
+    </div>
+    <div className="event-confidence"><strong>{value(event.confidence)}%</strong> model confidence</div>
+    <meter min={0} max={100} value={event.confidence} aria-label={event.title + " confidence"} />
+    <div className="event-decision" data-status={decision.status}><ShieldCheck size={16} aria-hidden="true" />
+      <div><strong>{decision.status === "created" ? "Review record created" : "Automated response blocked"}</strong>
+        <p>{decision.status === "created" ? decision.action : decision.reason}</p></div>
+    </div>
+    <details className="event-evidence">
+      <summary>Evidence used <span>{event.evidence.length} {event.evidence.length === 1 ? "signal" : "signals"} <ChevronDown size={15} /></span></summary>
+      <ul>{event.evidence.map((item) => <li key={item.group}>
+        <div><strong>{item.signal}</strong><BadgeLabel badge={item.provenance} /></div>
+        <small>{item.source} · {item.cadence} · {item.cadence === "monthly" ? reportMonth(item.observedAt, city) : localTime(item.observedAt, city)}</small>
+        <small>Likelihood ratio {value(item.likelihoodRatio)}× · reliability weight {value(item.weight * 100)}%</small>
+      </li>)}</ul>
+      {decision.status === "created" && <small className="response-id">Record {decision.recordId}</small>}
+    </details>
   </article>;
 }
 
@@ -130,7 +171,7 @@ function MonthlyNoise({ row, asOf }: { row: DashboardRow | undefined; asOf: stri
   return <article className="panel trend" data-pillar="noise">
     <div className="trend-title">
       <div><span className="trend-city"><Volume2 size={15} /> Bengaluru</span><h3>Monthly noise levels</h3></div>
-      {report && <span className="trend-period">{reportMonth(report, "bengaluru")}</span>}
+      {report && <span className="trend-period">{reportMonth(report.at, "bengaluru")}</span>}
     </div>
     <div className="monthly-chart" aria-label="Monthly day and night noise compared with their residential limits">
       {[{ label: "Daytime", reading: day, limit: LIMITS.day }, { label: "Nighttime", reading: night, limit: LIMITS.night }]
@@ -354,8 +395,8 @@ export default function ObservatoryDashboard() {
   return <main>
     <header className="topbar"><div className="page-width topbar-inner">
       <a href="#" className="brand"><span className="brand-icon"><Activity size={20} /></span> Environmental Observatory</a>
-      <nav aria-label="Sections"><a href="#trends">Trends</a><a href="#simulator">Simulator</a><a href="#audit">Audit</a></nav>
-      <div className="header-alerts" aria-live="polite"><span />{!data ? "Alerts pending" : alerts.length + (alerts.length === 1 ? " alert" : " alerts")}</div>
+      <nav aria-label="Sections"><a href="#events">Events</a><a href="#trends">Trends</a><a href="#simulator">Simulator</a><a href="#audit">Audit</a></nav>
+      <div className="header-alerts" aria-live="polite"><span />{!data ? "Alerts pending" : alerts.length + (alerts.length === 1 ? " threshold alert" : " threshold alerts")}</div>
     </div></header>
 
     <section className="hero">
@@ -419,15 +460,17 @@ export default function ObservatoryDashboard() {
       {data && <>
         <section className="section-block" aria-labelledby="csi-title">
           <div className="section-heading"><div><h2 id="csi-title">Composite Sustainability Index</h2>
-            <p>Illustrative scores use inputs from different periods and geographic areas. Use the source details when interpreting each city.</p></div>
+            <p>The overall Sustainability Score combines air, noise, energy, and waste indicators drawn from different source periods and areas.</p></div>
             <a className="text-link" href="#method" onClick={() => {
               if (methodRef.current) methodRef.current.open = true;
             }}><CircleHelp size={16} /> Method &amp; provenance</a></div>
           <div className="csi-grid">{selectedRows.map((row, i) => <CityScore key={row.city} row={row} evaluation={scenarios[i]} />)}</div>
         </section>
 
+        <EventAlerts rows={selectedRows} />
+
         <details className="panel alert-panel" open={alerts.length > 0}>
-          <summary><Activity size={18} /><strong>{alerts.length ? alerts.length + " active " + (alerts.length === 1 ? "alert" : "alerts") : "No active alerts"}</strong>
+          <summary><Activity size={18} /><strong>{alerts.length ? alerts.length + (alerts.length === 1 ? " threshold alert" : " threshold alerts") : "No threshold alerts"}</strong>
             <span>{hasScenario ? "Policy scenario" : "Selected observations"} <ChevronDown size={15} /></span></summary>
           {alerts.length > 0 && <ul>{alerts.map((alert) => <li key={alert.city + alert.id}>
             <BadgeLabel badge={alert.severity} />
@@ -519,6 +562,9 @@ export default function ObservatoryDashboard() {
               <li>SDG 11 = 55% air and 45% noise. SDG 12 = waste. SDG 13 = 75% energy and 25% air. Each is a project indicator on a 0–100 scale.</li>
             </ul>
             <p>Badge order {PRECEDENCE.join(" > ")}. Readings become stale after 24 hours for hourly data, 6 hours for quarter-hour or delayed data, and 45 days for monthly data. Annual data keeps its anchor tag. Replay staleness is assessed as of 29 Dec 2026.</p>
+            <h3>Bayesian event confidence</h3>
+            <p>Each candidate starts with a {EVENT_PRIOR * 100}% prior. The model multiplies the prior odds by each evidence group’s likelihood ratio raised to its reliability weight. It counts correlated readings from a single group once and uses source timestamps to test overlap. Assumed likelihoods make these prototype confidence estimates.</p>
+            <p>Only the latest snapshot can create an in-app review record. It needs at least {AUTO_CONFIDENCE}% confidence, two independent evidence groups from the last 90 minutes, and a measured signal. Replay, simulated readings and the What-If controls cannot initiate a response.</p>
             {selectedRows.map((row) => <div className="provenance" key={row.city}><h3>{CITIES[row.city].name}</h3>
               {Object.entries(row.readings).map(([key, reading]) => reading && <div className="provenance-row" key={key}>
                 <strong>{readingName[key as Metric]}</strong><span>{value(reading.value)}</span>

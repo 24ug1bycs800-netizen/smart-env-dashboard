@@ -30,6 +30,31 @@ export interface Alert {
   recommendation: string;
 }
 
+export interface EventEvidence {
+  group: "air" | "noise" | "grid" | "irradiance" | "waste";
+  signal: string;
+  source: string;
+  observedAt: string;
+  cadence: Cadence;
+  provenance: Provenance;
+  likelihoodRatio: number;
+  weight: number;
+}
+
+export type AutomationDecision =
+  | { status: "blocked"; reason: string }
+  | { status: "created"; recordId: string; action: string };
+
+export interface EnvironmentalEvent {
+  id: string;
+  title: string;
+  priority: "high" | "review" | "low";
+  prior: number;
+  confidence: number;
+  evidence: EventEvidence[];
+  automation: AutomationDecision;
+}
+
 export interface Levers {
   traffic: number;
   solar: number;
@@ -59,6 +84,7 @@ export interface Evaluation {
 
 export interface DashboardRow extends Observation {
   baseline: Evaluation;
+  events: EnvironmentalEvent[];
 }
 
 export interface ComparisonDataset {
